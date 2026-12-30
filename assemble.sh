@@ -33,16 +33,18 @@ awk '$1=="insmod" && !seen[$2]++ {print $2}' /tmp/deps | while read -r file; do
     basename "$file" >> "$r/etc/modules"
 done
 if [ -f gui.c ]; then
-    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype
+    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm
     ldd "$r/bin/gui" | awk '{print ($2=="=>" ? $3 : $1)}' | while read -r f; do
         cp -L "$f" "$r$f"
     done
     cp /usr/share/fonts/dejavu/DejaVuSansMono.ttf "$r/etc/mono.ttf"
+    cp /usr/share/fonts/dejavu/DejaVuSans.ttf "$r/etc/ui.ttf"
 fi
 (cd "$r"; find . | cpio -o -H newc > /tmp/root.cpio)
 xz --check=crc32 -2 -c /tmp/root.cpio > "$iso/boot/root.xz"
-grub-mkrescue --locales="" --fonts=ascii -o /out/ReBit.iso "$iso" -volid REBIT
+grub-mkrescue --locales="" --fonts=ascii -o /out/ReBit.new.iso "$iso" -volid REBIT
 cd /out
+mv ReBit.new.iso ReBit.iso
 sha256sum ReBit.iso > ReBit.iso.sha256
-chown "$OWNER" ReBit.iso*
+chown "$OWNER" ReBit.iso ReBit.iso.sha256
 du -h /tmp/root.cpio "$iso"/boot/* ReBit.iso
