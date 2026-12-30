@@ -160,7 +160,7 @@ static int window_at(void) {
   }
   return -1;
 }
-static int task_width(void) { return clamp((width - 350) / 4, 70, 112); }
+static int wheel_lines = 3, line_numbers = 1, show_start;
 
 static void shell(void) {
   VTermPos cursor;
@@ -316,9 +316,14 @@ static int step(void) { return clamp((height - 58) / 8, 52, 98); }
 #include "files.h"
 #include "operations.h"
 
+static void draw(void);
+static void present(int);
 #include "disk-ui.h"
 #include "editor.h"
+#include "desktop.h"
 static int hit(void) {
+  if (settings)
+    return settings_hit();
   if (dialog)
     return disk_dialog_hit();
   if (menu || prompt)
@@ -331,17 +336,8 @@ static int hit(void) {
       return CANCEL;
     return -1;
   }
-  if (my >= height - 52) {
-    if (mx >= width - 121)
-      return OFF;
-    if (mx >= width - 231)
-      return RESTART;
-    if (mx < 110)
-      return CONSOLE;
-    if (mx >= 112 && mx < 112 + 4 * task_width())
-      return TASK + (mx - 112) / task_width();
-    return -1;
-  }
+  if (my >= height - 52)
+    return task_hit();
   int app = window_at();
   if (app >= 0 && app != drives)
     return -1;
@@ -357,6 +353,8 @@ static int hit(void) {
       return MAX;
     if (mx >= wx + ww - 120)
       return MIN;
+    if (mx >= wx + ww - 160)
+      return COG;
     return TITLE;
   }
   for (int i = 0; i < 8; i++)
@@ -384,26 +382,6 @@ static void draw(void) {
   }
   int bar = height - 52;
   box(0, bar, width, 52, 0x0c1523);
-  button(CONSOLE, 8, bar + 8, 99, "Console", dim);
-  const char *titles[] = {"Terminal", "Files", "Editor", "Disks"};
-  int tw = task_width();
-  for (int i = 0; i < 4; i++) {
-    int app = apps[i], x = 112 + i * tw;
-    int active = !hidden && drives == app;
-    button(TASK + i, x, bar + 8, tw - 4, titles[i], active ? mint : ink);
-    if (windows[app].opened)
-      box(x + 10, bar + 47, tw - 24, 3, active ? mint : 0x52718e);
-  }
-  if (width >= 940) {
-    char clockbuf[32];
-    time_t now = time(NULL);
-    strftime(clockbuf, sizeof clockbuf, "%H:%M UTC", gmtime(&now));
-    text(width - 293, bar + 14, clockbuf, 14, dim, 1);
-  }
-  if (width >= 1110)
-    text((width + 220) / 2, bar + 14, "ReBit   LIVE", 15, mint, 1);
-  button(RESTART, width - 228, bar + 8, 103, "Reboot", ink);
-  button(OFF, width - 116, bar + 8, 108, "Shut down", 0xffad9c);
   int active = drives;
   for (int layer = 0; layer < depth; layer++) {
     drives = stack[layer];
@@ -428,6 +406,7 @@ static void draw(void) {
              ? (armed ? "Disk Management   /   Writes on" : "Disk Management")
              : "Terminal   /   root@rebit",
          15, ink, 0);
+    gear(wx + ww - 140, wy + 20, drives == active && hit() == COG ? mint : dim);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
       if (drives == active && hit() == MIN + i)
@@ -453,6 +432,9 @@ static void draw(void) {
       shell();
   }
   drives = active;
+  taskbar(hit());
+  if (settings)
+    settings_draw();
   if (dialog)
     disk_dialog();
   if (menu || prompt)
@@ -513,7 +495,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.6\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.7\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -532,6 +514,14 @@ static void start_shell(void) {
 }
 static void action(int id) {
   focus = -1;
+  if (settings) {
+    change_setting(id);
+    return;
+  }
+  if (id == COG) {
+    settings = 1;
+    return;
+  }
   if (id >= TASK && id < TASK + 4) {
     int app = apps[id - TASK];
     id = (!hidden && drives == app) ? MIN : app;
@@ -564,6 +554,10 @@ static void action(int id) {
     geometry();
     break;
   case CLOSE:
+    if (drives == DISK && queued) {
+      disk_action(D_QUEUE);
+      return;
+    }
     if (drives == DISK)
       armed = 0;
     if (drives == EDITOR)
@@ -583,6 +577,12 @@ static void action(int id) {
     modal = 0;
     break;
   case OK:
+    if (modal >= RESTART && queued) {
+      modal = 0;
+      raise_app(DISK);
+      disk_action(D_QUEUE);
+      return;
+    }
     if (modal >= RESTART && doc.dirty) {
       modal = 0;
       raise_app(EDITOR);
@@ -610,6 +610,11 @@ static void action(int id) {
 }
 static void key(char *buf, int n) {
   unsigned c = buf[0];
+  if (settings) {
+    if (c == 27 || c == 13)
+      settings = 0;
+    return;
+  }
   if (dialog) {
     disk_key(buf, n);
     return;
@@ -701,8 +706,8 @@ static int pointer(void) {
   int redraw = 0;
   while (read(mouse, b, packet) == packet) {
     if (packet == 4 && b[3] && !modal && !menu && !prompt && !dialog &&
-        !hidden && inside(wx, wy, ww, wh)) {
-      int delta = (int8_t)b[3] * 3;
+        !settings && !hidden && inside(wx, wy, ww, wh)) {
+      int delta = (int8_t)b[3] * (drives == TERM ? wheel_lines : 3);
       if (drives == DISK)
         disk_select(sel + delta);
       else if (drives == EDITOR)
@@ -721,7 +726,7 @@ static int pointer(void) {
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
     }
-    if (!pressed && !modal && !menu && !prompt && !dialog &&
+    if (!pressed && !modal && !menu && !prompt && !dialog && !settings &&
         (left || ((b[0] & 2) && !right))) {
       int target = window_at();
       if (target >= 0 && target != drives) {
@@ -731,7 +736,7 @@ static int pointer(void) {
     }
     if ((b[0] & 2) && !right && !pressed) {
       menu = 0;
-      if (!dialog)
+      if (!dialog && !settings)
         context_menu();
       redraw = 1;
     }

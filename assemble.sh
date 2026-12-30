@@ -41,7 +41,7 @@ libraries() {
 }
 for tool in parted partprobe lsblk blkid fdisk cfdisk sfdisk partx findmnt wipefs \
     blockdev lscpu losetup mountpoint uuidgen lslocks dmesg e2label dumpe2fs \
-    e2fsck mke2fs tune2fs resize2fs fatlabel mkfs.fat fsck.fat exfatlabel mkfs.exfat fsck.exfat; do
+    mkntfs ntfsresize ntfslabel ntfsclone ntfscp e2fsck mke2fs tune2fs resize2fs fatlabel mkfs.fat fsck.fat exfatlabel mkfs.exfat fsck.exfat; do
     f=$(command -v "$tool")
     for dir in bin sbin usr/bin usr/sbin; do rm -f "$r/$dir/$tool"; done
     cp -L "$f" "$r$f"
@@ -51,6 +51,7 @@ for fs in ext2 ext3 ext4; do
     ln -sf mke2fs "$r/sbin/mkfs.$fs"
     ln -sf e2fsck "$r/sbin/fsck.$fs"
 done
+ln -sf mkntfs "$r/usr/sbin/mkfs.ntfs"
 ln -sf mkfs.fat "$r/sbin/mkfs.vfat"
 ln -sf fsck.fat "$r/sbin/fsck.vfat"
 cp /etc/mke2fs.conf "$r/etc/"
@@ -61,9 +62,11 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 0.6   /   Command guide
+ReBit 0.7   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
+  rebit-disk DEVICE queue    Plan, review and apply offline edits
+  mkntfs ntfsresize ntfslabel ntfsclone ntfscp   NTFS tools
   lsblk -f              Filesystems, labels and UUIDs
   findmnt               Mounted volumes
   ls -la                Include hidden dotfiles

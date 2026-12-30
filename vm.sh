@@ -8,7 +8,7 @@ case ${1:-bios} in
     uefi) set -- -bios /usr/share/OVMF/OVMF.fd ;;
     *) echo 'Usage: sh vm.sh [bios|uefi]' >&2; exit 2 ;;
 esac
-set -- rebit-vm "$@" -name ReBit-0.6 -m 256 -nic none -vga std \
+set -- rebit-vm "$@" -name ReBit-0.7 -m 256 -nic none -vga std \
     -device qemu-xhci -drive file=/ReBit.iso,format=raw,if=none,id=stick,readonly=on \
     -device usb-storage,drive=stick,bootindex=1
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

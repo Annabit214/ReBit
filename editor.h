@@ -445,7 +445,8 @@ static void editor_draw(void) {
     if (p > doc.length)
       break;
     snprintf(line, sizeof line, "%4d", ln++);
-    label(wx + 7, yy, line, dim, bg);
+    if (line_numbers)
+      label(wx + 7, yy, line, dim, bg);
     int e = line_end(p), x = wx + 65;
     for (int i = 0; i < doc.column && p < e; i++)
       p = next_char(p);

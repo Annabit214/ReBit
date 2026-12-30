@@ -5,3 +5,4 @@ RUN apk add --no-cache gcc musl-dev linux-headers libvterm-dev freetype-dev font
 WORKDIR /src
 RUN apk add --no-cache util-linux-dev
 RUN apk add --no-cache parted-dev parted util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs ncurses-terminfo-base
+RUN apk add --no-cache ntfs-3g-progs

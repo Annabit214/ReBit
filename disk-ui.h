@@ -26,14 +26,23 @@ enum {
   D_CANCEL,
   D_REVIEW,
   D_APPLY,
+  D_QUEUE,
+  D_UNDO,
+  D_CLEAR,
   D_FS,
   D_OP = 10020,
   D_ROW = 10100
 };
+static int disk_binary;
 static Layout layout;
+static int toolbar_op(int i) {
+  if (i == 0 && !strcmp(layout.table, "none"))
+    return DM_INIT;
+  return i < 4 ? i : i + 1;
+}
 static char devices[128][80], disk_status[256], choice[80], verify[80];
 static int ndev, current, sel, first, armed, dialog, operation, format_index;
-static const char *formats[] = {"ext4", "fat32", "exfat"};
+static const char *formats[] = {"ext4", "fat32", "exfat", "ntfs"};
 static int disk_rows(void) { return (wh - 243) / 29; }
 static void disk_select(int i) {
   if (!layout.count)
@@ -148,8 +157,8 @@ static int disk_hit(void) {
       first + (y - 171) / 29 < layout.count)
     return D_ROW + first + (y - 171) / 29;
   if (y >= wh - 67 && y < wh - 38 && x >= 14 && x < ww - 14) {
-    int i = (x - 14) * 4 / (ww - 28);
-    return D_OP + (!i && !strcmp(layout.table, "none") ? DM_INIT : i);
+    int i = (x - 14) / ((ww - 28) / 7);
+    return i >= 6 ? D_QUEUE : D_OP + toolbar_op(i);
   }
   return -1;
 }
@@ -158,12 +167,12 @@ static void disks(void) {
   char buf[512], size[32];
   d_button(x, y, 30, "<", ink, current > 0);
   d_button(x + 34, y, 30, ">", ink, current + 1 < ndev);
-  dm_size(size, layout.size, binary_units);
+  dm_size(size, layout.size, disk_binary);
   snprintf(buf, sizeof buf, "%d/%d   %s   %s   %s   %s", ndev ? current + 1 : 0,
            ndev, layout.node, size, layout.table, layout.model);
   fit(wx + 88, y + 3, ww - 340, buf, ink, 14);
   d_button(right - 245, y, 68, "Refresh", ink, 1);
-  d_button(right - 171, y, 67, binary_units ? "MiB/GiB" : "MB/GB", mint, 1);
+  d_button(right - 171, y, 67, disk_binary ? "MiB/GiB" : "MB/GB", mint, 1);
   d_button(right - 98, y, 86,
            *layout.lock ? "Locked"
            : armed      ? "Writes on"
@@ -180,7 +189,7 @@ static void disks(void) {
     box(at, wy + 86, w, 5, slice_color(s));
     if (w > 54) {
       fit(at + 7, wy + 93, w - 11, *s->name ? s->name : s->path, ink, 14);
-      dm_size(size, s->size, binary_units);
+      dm_size(size, s->size, disk_binary);
       fit(at + 7, wy + 115, w - 11, size, dim, 12);
     }
     at += w + map_gap();
@@ -194,7 +203,7 @@ static void disks(void) {
   text(xfs, wy + 145, "File system", 12, dim, 0);
   text(xsize, wy + 145, "Size", 12, dim, 0);
   if (wide)
-    text(right - 126, wy + 145, "Flags", 12, dim, 0);
+    text(right - 126, wy + 145, show_start ? "Start" : "Flags", 12, dim, 0);
   for (int j = 0; j < disk_rows() && j + first < layout.count; j++) {
     int i = first + j;
     Slice *s = &layout.parts[i];
@@ -209,20 +218,21 @@ static void disks(void) {
         : s->number ? "Unknown"
                     : "-",
         slice_color(s), 13);
-    dm_size(size, s->size, binary_units);
+    dm_size(size, s->size, disk_binary);
     text(xsize, y + 2, size, 13, ink, 0);
-    if (wide)
-      fit(right - 126, y + 2, 107, s->flags, dim, 12);
+    if (wide) {
+      dm_size(size, s->start, disk_binary);
+      fit(right - 126, y + 2, 107, show_start ? size : s->flags, dim, 12);
+    }
   }
-  for (int i = 0; i < 4; i++) {
-    int op = !i && !strcmp(layout.table, "none") ? DM_INIT : i;
-    int w = (ww - 28) / 4;
-    d_button(x + i * w, wy + wh - 67, w - 5, dm_verbs[op],
-             i == 3   ? 0xff9c94
-             : i == 0 ? mint
-                      : ink,
-             armed && dm_allowed(&layout, sel, op));
+  int w = (ww - 28) / 7;
+  for (int i = 0; i < 6; i++) {
+    int op = toolbar_op(i);
+    d_button(x + i * w, wy + wh - 67, w - 4, dm_verbs[op],
+             i == 3 ? 0xff9c94 : ink, armed && dm_allowed(&layout, sel, op));
   }
+  snprintf(buf, sizeof buf, "Queue %d", queued);
+  d_button(x + 6 * w, wy + wh - 67, w - 3, buf, mint, queued);
   Slice *s = &layout.parts[sel];
   snprintf(buf, sizeof buf, "%d/%d   %s   /   Start %llu B   /   Label: %s",
            sel + 1, layout.count, s->path, s->start,
@@ -235,13 +245,17 @@ static void disks(void) {
 }
 static int disk_dialog_hit(void) {
   int x = width / 2 - 222, y = height / 2 - 128;
+  if (dialog == 2 && inside(x + 16, y + 205, 68, 29))
+    return D_UNDO;
+  if (dialog == 2 && inside(x + 89, y + 205, 68, 29))
+    return D_CLEAR;
   if (inside(x + 167, y + 205, 106, 29))
     return D_CANCEL;
   if (inside(x + 281, y + 205, 140, 29))
     return dialog == 1 ? D_REVIEW : D_APPLY;
   if (dialog == 1 && operation == DM_FORMAT)
-    for (int i = 0; i < 3; i++)
-      if (inside(x + 23 + 132 * i, y + 105, 125, 29))
+    for (int i = 0; i < 4; i++)
+      if (inside(x + 23 + 100 * i, y + 105, 95, 29))
         return D_FS + i;
   return -1;
 }
@@ -249,82 +263,112 @@ static void disk_dialog(void) {
   int x = width / 2 - 222, y = height / 2 - 128;
   char buf[384], size[32];
   Slice *s = &layout.parts[sel];
-  dm_size(size, s->size, binary_units);
+  dm_size(size, s->size, disk_binary);
   roundbox(x - 1, y - 1, 446, 258, 13, 0x607992);
   roundbox(x, y, 444, 256, 12, panel);
-  snprintf(buf, sizeof buf, "%s   /   %s", dm_verbs[operation], layout.node);
-  text(x + 22, y + 12, buf, 18, ink, 0);
-  snprintf(buf, sizeof buf, "%s    %s    %s    %s", s->path, size, s->fs,
-           s->name);
-  fit(x + 22, y + 44, 400, buf, dim, 14);
   if (dialog == 1) {
+    snprintf(buf, sizeof buf, "%s   /   %s   /   %s", dm_verbs[operation],
+             layout.node, size);
+    text(x + 22, y + 12, buf, 18, ink, 0);
+    snprintf(buf, sizeof buf, "%s   %s   Start %.3f %s", s->path, s->fs,
+             s->start / (disk_binary ? 1048576. : 1000000.),
+             disk_binary ? "MiB" : "MB");
+    fit(x + 22, y + 43, 400, buf, dim, 14);
     const char *hint =
-        operation == DM_CREATE
-            ? (binary_units ? "Size in MiB or max (aligned start)"
-                            : "Size in MB or max (aligned start)")
-        : operation == DM_RENAME
-            ? "GPT partition name (up to 36 characters)"
-            : "Select a filesystem. Existing data will be erased.";
+        operation == DM_RENAME ? "GPT name (up to 36 characters)"
+        : operation == DM_MOVE
+            ? (disk_binary ? "New absolute start in MiB (separate free area)"
+                           : "New absolute start in MB (separate free area)")
+        : operation == DM_FORMAT
+            ? "Formatting erases all files on this partition."
+        : operation == DM_INIT ? "Write a new GPT to this blank disk?"
+        : operation == DM_DELETE
+            ? "Delete this partition and lose access to its files?"
+        : disk_binary ? "New size in MiB or max"
+                      : "New size in MB or max";
     text(x + 22, y + 73, hint, 14, ink, 0);
     if (operation == DM_FORMAT) {
-      for (int i = 0; i < 3; i++)
-        d_button(x + 23 + 132 * i, y + 105, 125, formats[i],
+      for (int i = 0; i < 4; i++)
+        d_button(x + 23 + 100 * i, y + 105, 95, formats[i],
                  i == format_index ? mint : dim, 1);
-    } else {
+    } else if (operation != DM_DELETE && operation != DM_INIT) {
       roundbox(x + 22, y + 104, 398, 31, 5, bg);
       fit(x + 30, y + 108, 380, *choice ? choice : "_", mint, 15);
     }
+    if (operation == DM_MOVE)
+      text(x + 22, y + 142, "Moving a system partition can break boot.", 13,
+           0xffae91, 0);
   } else {
-    snprintf(buf, sizeof buf, "%s %s %s   /   %s", dm_verbs[operation], choice,
-             operation == DM_CREATE ? (binary_units ? "MiB" : "MB") : "",
-             operation == DM_DELETE || operation == DM_FORMAT ||
-                     operation == DM_INIT
-                 ? "Permanent data loss possible"
-                 : "Writes partition table");
-    fit(x + 22, y + 73, 400, buf, 0xffae91, 14);
-    snprintf(buf, sizeof buf, "Type %.74s to apply this change",
-             layout.node + 5);
-    text(x + 22, y + 103, buf, 14, ink, 0);
-    roundbox(x + 22, y + 132, 398, 31, 5, bg);
-    fit(x + 30, y + 135, 380, *verify ? verify : "_", mint, 15);
+    snprintf(buf, sizeof buf, "Review   /   %s    |    No rollback",
+             layout.node);
+    text(x + 20, y + 5, buf, 16, ink, 0);
+    for (int i = 0; i < queued; i++)
+      fit(x + 20, y + 31 + i * 21, 405, plan[i].summary, ink, 13);
+    snprintf(buf, sizeof buf, "Type %.74s to apply", layout.node + 5);
+    fit(x + 20, y + 141, 204, buf, dim, 14);
+    roundbox(x + 226, y + 138, 195, 31, 5, bg);
+    fit(x + 234, y + 141, 180, *verify ? verify : "_", mint, 15);
+    d_button(x + 16, y + 205, 68, "Undo", ink, 1);
+    d_button(x + 89, y + 205, 68, "Clear", ink, 1);
+    if (!*dm_error)
+      text(x + 20, y + 171,
+           armed ? "Data may be lost. Do not interrupt."
+                 : "Enable writes to apply.",
+           13, 0xffae91, 0);
   }
   fit(x + 22, y + 171, 399, dm_error, 0xffb69b, 13);
   d_button(x + 167, y + 205, 106, "Cancel", ink, 1);
-  d_button(x + 281, y + 205, 140, dialog == 1 ? "Review" : "Apply",
+  d_button(x + 281, y + 205, 140, dialog == 1 ? "Add to queue" : "Apply",
            dialog == 1 ? mint : 0xffae91,
-           dialog == 1 || !strcmp(verify, layout.node + 5));
+           dialog == 1 || (armed && !strcmp(verify, layout.node + 5)));
 }
 static void disk_action(int id) {
   if (id == D_CANCEL) {
     dialog = 0;
     return;
   }
-  if (id >= D_FS && id < D_FS + 3) {
+  if (id >= D_FS && id < D_FS + 4) {
     format_index = id - D_FS;
     strcpy(choice, formats[format_index]);
     *dm_error = 0;
     return;
   }
+  if (id == D_QUEUE || id == D_UNDO || id == D_CLEAR) {
+    if (id == D_UNDO && queued)
+      queued--;
+    if (id == D_CLEAR)
+      queued = 0;
+    dialog = queued ? 2 : 0;
+    *verify = *dm_error = *disk_status = 0;
+    return;
+  }
   if (id == D_REVIEW) {
-    if (dm_valid(&layout, sel, operation, choice, binary_units)) {
-      *dm_error = 0;
-      dialog = 2;
+    if (armed && enqueue(&layout, sel, operation, choice, disk_binary)) {
+      dialog = 0;
+      strcpy(disk_status, "Added. Open Queue to review and apply.");
     }
     return;
   }
   if (id == D_APPLY) {
-    if (strcmp(verify, layout.node + 5))
+    if (!armed || !queued || strcmp(verify, layout.node + 5))
       return;
-    Bytes target = layout.parts[sel].start, len;
-    if (operation == DM_CREATE)
-      dm_range(&layout.parts[sel], layout.sector, choice, binary_units, &target,
-               &len);
-    int ok = dm_apply(&layout, sel, operation, choice, binary_units);
+    Bytes target = plan[queued - 1].start;
+    int done;
+    dialog = 0;
+    strcpy(disk_status,
+           "Applying queue. Do not interrupt or unplug the drive.");
+    draw();
+    present(1);
+    int ok = apply_plan(&layout, &done);
+    queued = 0;
     char msg[256];
-    strcpy(msg,
-           ok ? "Applied. Writes off. Refresh This PC in Files." : dm_error);
+    if (ok)
+      snprintf(msg, sizeof msg, "%d applied. Writes off. Refresh This PC.",
+               done);
+    else
+      snprintf(msg, sizeof msg, "%d verified. Stopped. %.210s", done, dm_error);
     disk_refresh();
-    if (ok) {
+    {
       for (int i = 0; i < layout.count; i++) {
         Slice *s = &layout.parts[i];
         if (s->start <= target && target < s->start + s->size) {
@@ -346,8 +390,12 @@ static void disk_action(int id) {
     return;
   }
   *disk_status = 0;
+  if (queued && (id == D_REFRESH || id == D_PREV || id == D_NEXT)) {
+    strcpy(disk_status, "Apply or clear the queue before changing drives.");
+    return;
+  }
   if (id == D_UNITS)
-    binary_units = !binary_units;
+    disk_binary = !disk_binary;
   else if (id == D_REFRESH)
     disk_refresh();
   else if (id == D_PREV && current > 0) {
@@ -363,13 +411,13 @@ static void disk_action(int id) {
     if (armed)
       strcpy(
           disk_status,
-          "Writes on for one change. Select a partition or unallocated space.");
+          "Writes on for one batch. Select a partition or unallocated space.");
   } else if (id >= D_OP && layout.count) {
     operation = id - D_OP;
     if (*layout.lock)
       return;
     if (!armed) {
-      strcpy(disk_status, "Click Writes off to enable one change.");
+      strcpy(disk_status, "Click Writes off to enable one batch.");
       return;
     }
     if (!dm_allowed(&layout, sel, operation)) {
@@ -381,7 +429,7 @@ static void disk_action(int id) {
     format_index = 0;
     if (operation == DM_FORMAT)
       strcpy(choice, formats[0]);
-    dialog = operation <= DM_FORMAT ? 1 : 2;
+    dialog = 1;
   }
 }
 static void disk_key(char *buf, int n) {
@@ -399,9 +447,11 @@ static void disk_key(char *buf, int n) {
       }
       if (dialog == 1 && operation == DM_FORMAT) {
         if (c == 9)
-          disk_action(D_FS + (format_index + 1) % 3);
+          disk_action(D_FS + (format_index + 1) % 4);
         continue;
       }
+      if (dialog == 1 && (operation == DM_DELETE || operation == DM_INIT))
+        continue;
       size_t len = strlen(value);
       if (c == 127 || c == 8) {
         if (len)

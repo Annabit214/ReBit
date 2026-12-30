@@ -14,8 +14,10 @@ int main(int argc, char **argv) {
         "List the disk first. ROW is the displayed row, not a partition "
         "number.\n"
         "Actions: New ROW MB|max, Rename ROW NAME, Format ROW "
-        "ext4|fat32|exfat,\n"
+        "ext4|fat32|exfat|ntfs,\n"
         "Delete ROW, init 1 (new GPT on a blank disk). --binary uses MiB.\n"
+        "Resize ROW MB|max, Move ROW START_MB (absolute offset).\n"
+        "Use queue instead of ACTION for interactive review.\n"
         "All changes require interactive confirmation. List disks with lsblk.");
     return argc < 2;
   }
@@ -34,34 +36,84 @@ int main(int argc, char **argv) {
   }
   if (argc == 2)
     return 0;
-  int op = 0;
-  while (op < DM_INIT && strcasecmp(argv[2], dm_verbs[op]))
-    op++;
-  if (argc != (op <= DM_FORMAT ? 5 : 4) ||
-      (op == DM_INIT && strcasecmp(argv[2], "init")))
+
+  int interactive = argc == 3 && !strcmp(argv[2], "queue");
+  if (!isatty(0))
     return 2;
-  char *end;
-  long n = strtol(argv[3], &end, 10);
-  const char *arg = argc == 5 ? argv[4] : "";
-  if (*end || n < 1 || n > l.count || !dm_valid(&l, n - 1, op, arg, binary)) {
-    puts(*dm_error ? dm_error : "Invalid row.");
-    return 2;
+  if (interactive)
+    puts("Enter actions using original rows. list / undo / clear / apply / "
+         "quit");
+  for (;;) {
+    char line[192], *verb, *number, *value;
+    if (interactive) {
+      printf("queue[%d]> ", queued);
+      fflush(stdout);
+      if (!fgets(line, sizeof line, stdin))
+        return 0;
+      if (!strchr(line, '\n'))
+        return 2;
+      line[strcspn(line, "\n")] = 0;
+      verb = strtok(line, " ");
+      if (!verb)
+        continue;
+      if (!strcmp(verb, "quit"))
+        return 0;
+      if (!strcmp(verb, "clear")) {
+        queued = 0;
+        continue;
+      }
+      if (!strcmp(verb, "undo")) {
+        if (queued)
+          queued--;
+        continue;
+      }
+      if (!strcmp(verb, "list") || !strcmp(verb, "apply")) {
+        for (int i = 0; i < queued; i++)
+          puts(plan[i].summary);
+        if (!queued || strcmp(verb, "apply"))
+          continue;
+        break;
+      }
+      number = strtok(NULL, " ");
+      value = strtok(NULL, "");
+    } else {
+      if (argc < 4 || argc > 5)
+        return 2;
+      verb = argv[2];
+      number = argv[3];
+      value = argv[4];
+    }
+    int op = 0;
+    while (op < DM_COUNT &&
+           strcasecmp(verb, op == DM_INIT ? "init" : dm_verbs[op]))
+      op++;
+    char *end;
+    long n = strtol(number ? number : "", &end, 10);
+    if (op == DM_COUNT || *end || n < 1 || n > l.count ||
+        !!value == (op == DM_DELETE || op == DM_INIT))
+      puts("Invalid action, row or value. See rebit-disk --help.");
+    else if (!enqueue(&l, n - 1, op, value ? value : "", binary))
+      puts(dm_error);
+    else {
+      puts(plan[queued - 1].summary);
+      if (!interactive)
+        break;
+    }
+    if (!interactive)
+      return 2;
   }
   char answer[96], token[96];
   snprintf(token, sizeof token, "APPLY %.74s", l.node + 5);
-  printf(
-      "%s %s on %s %s %s. Data may be lost permanently.\nType %s to commit: ",
-      dm_verbs[op], l.parts[n - 1].path, l.node, arg,
-      op == DM_CREATE ? (binary ? "MiB" : "MB") : "", token);
+  printf("Permanent loss possible. No rollback. Type %s to commit: ", token);
   fflush(stdout);
-  if (!isatty(0) || !fgets(answer, sizeof answer, stdin) ||
-      !strchr(answer, '\n'))
+  if (!fgets(answer, sizeof answer, stdin) || !strchr(answer, '\n'))
     return 2;
   answer[strcspn(answer, "\n")] = 0;
   if (strcmp(answer, token))
     return 2;
-  if (!dm_apply(&l, n - 1, op, arg, binary)) {
-    puts(dm_error);
+  int done;
+  if (!apply_plan(&l, &done)) {
+    printf("%d verified. Stopped: %s\n", done, dm_error);
     return 1;
   }
   puts("Applied. Refresh the disk list.");

@@ -34,9 +34,18 @@
 #include <sys/wait.h>
 #include <unistd.h>
 
-enum { DM_CREATE, DM_RENAME, DM_FORMAT, DM_DELETE, DM_INIT };
-static const char *dm_verbs[] = {"New", "Rename", "Format", "Delete",
-                                 "New GPT"};
+enum {
+  DM_CREATE,
+  DM_RENAME,
+  DM_FORMAT,
+  DM_DELETE,
+  DM_INIT,
+  DM_RESIZE,
+  DM_MOVE,
+  DM_COUNT
+};
+static const char *dm_verbs[] = {"New",     "Rename", "Format", "Delete",
+                                 "New GPT", "Resize", "Move"};
 typedef unsigned long long Bytes;
 typedef struct {
   char path[96], name[144], fs[40], label[144], uuid[80], flags[80];
@@ -276,20 +285,6 @@ static int dm_in_use(const Layout *l) {
   closedir(d);
   return busy;
 }
-static int dm_allowed(Layout *l, int row, int op) {
-  if (*l->lock || !l->size)
-    return 0;
-  if (!strcmp(l->table, "none"))
-    return op == DM_INIT;
-  if (row < 0 || row >= l->count)
-    return 0;
-  Slice *s = &l->parts[row];
-  if (!s->number)
-    return op == DM_CREATE;
-  if (op == DM_RENAME)
-    return !strcmp(l->table, "gpt");
-  return op == DM_FORMAT || op == DM_DELETE;
-}
 static int dm_range(Slice *s, Bytes sector, const char *arg, int binary,
                     Bytes *begin, Bytes *len) {
   const Bytes align = 1048576;
@@ -310,21 +305,39 @@ static int dm_range(Slice *s, Bytes sector, const char *arg, int binary,
   }
   return *len >= 1000000;
 }
+#include "geometry.h"
+static int dm_allowed(Layout *l, int row, int op) {
+  if (*l->lock || !l->size)
+    return 0;
+  if (!strcmp(l->table, "none"))
+    return op == DM_INIT;
+  if (row < 0 || row >= l->count)
+    return 0;
+  Slice *s = &l->parts[row];
+  if (!s->number)
+    return op == DM_CREATE;
+  if (op == DM_RENAME)
+    return !strcmp(l->table, "gpt");
+  if (op == DM_RESIZE || op == DM_MOVE)
+    return dm_ext(s) || !strcmp(s->fs, "ntfs");
+  return op == DM_FORMAT || op == DM_DELETE;
+}
 static int dm_valid(Layout *l, int row, int op, const char *arg, int binary) {
   if (!dm_allowed(l, row, op))
     return dm_fail("Action unavailable on this selection.");
   Slice *s = &l->parts[row];
   Bytes start, length;
-  if (op == DM_CREATE && !dm_range(s, l->sector, arg, binary, &start, &length))
-    return dm_fail("Enter whole units that fit after alignment, or max.");
+  if (!dm_geometry(l, row, op, arg, binary, &start, &length))
+    return 0;
   if (op == DM_RENAME &&
       (!*arg || strlen(arg) > 36 ||
        strspn(arg, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456"
                    "789 ._+-") != strlen(arg)))
     return dm_fail("Use 1-36 letters, numbers, spaces or . _ + -");
   if (op == DM_FORMAT) {
-    if (strcmp(arg, "ext4") && strcmp(arg, "fat32") && strcmp(arg, "exfat"))
-      return dm_fail("Choose ext4, fat32 or exfat.");
+    if (strcmp(arg, "ext4") && strcmp(arg, "fat32") && strcmp(arg, "exfat") &&
+        strcmp(arg, "ntfs"))
+      return dm_fail("Choose ext4, fat32, exfat or ntfs.");
     if (s->size < 16777216 ||
         (!strcmp(arg, "fat32") && s->size < l->sector * 131072))
       return dm_fail("Partition too small for this format.");
@@ -347,6 +360,8 @@ static int dm_format(Slice *s, const char *arg) {
     if (!strcmp(arg, "ext4"))
       execl("/sbin/mkfs.ext4", "mkfs.ext4", "-F", "-E", "nodiscard", s->path,
             NULL);
+    else if (!strcmp(arg, "ntfs"))
+      execl("/usr/sbin/mkntfs", "mkntfs", "-Q", s->path, NULL);
     else if (!strcmp(arg, "fat32"))
       execl("/sbin/mkfs.fat", "mkfs.fat", "-F", "32", s->path, NULL);
     else
@@ -383,7 +398,8 @@ static int dm_edges_clear(int fd, Bytes size) {
   return 1;
 }
 static int dm_commit(Layout *l, int row, int op, const char *arg, int binary,
-                     int fd) {
+                     int *claim, int prepared) {
+  int fd = *claim;
   Slice *s = &l->parts[row];
   if (op == DM_INIT && !dm_edges_clear(fd, l->size))
     return dm_fail("Disk edges contain data or could not be read.");
@@ -394,6 +410,7 @@ static int dm_commit(Layout *l, int row, int op, const char *arg, int binary,
   PedDisk *d = op == DM_INIT ? ped_disk_new_fresh(dev, ped_disk_type_get("gpt"))
                              : ped_disk_new(dev);
   int ok = 0;
+  Bytes new_size = 0;
   if (d && !*dm_error) {
     if (op == DM_INIT)
       ok = 1;
@@ -426,7 +443,35 @@ static int dm_commit(Layout *l, int row, int op, const char *arg, int binary,
           ok = ped_disk_delete_partition(d, p);
         else if (op == DM_RENAME)
           ok = ped_partition_set_name(p, arg);
+        else if (op == DM_RESIZE || op == DM_MOVE)
+          ok = dm_change_geom(l, row, op, arg, binary, fd, d, p, &new_size);
       }
+    }
+    if (!prepared && ok && !*dm_error && new_size) {
+      // Filesystem utilities need their own exclusive access. Discard the
+      // trial geometry and re-check the layout before changing the partition.
+      ped_disk_destroy(d);
+      ped_device_destroy(dev);
+      close(fd);
+      *claim = -1;
+      if (new_size > s->size) {
+        int safe =
+            dm_ext(s)
+                ? dm_tool((char *[]){"/sbin/e2fsck", "-fn", s->path, NULL}, 0)
+                : dm_tool(
+                      (char *[]){"/usr/sbin/ntfsresize", "-n", s->path, NULL},
+                      0);
+        if (!safe)
+          return dm_fail(
+              "Check failed before growth. See /run/rebit-resize.log");
+      } else if (!dm_resize_fs(s, new_size))
+        return dm_fail("Shrink stopped. Check /run/rebit-resize.log");
+      static Layout check;
+      fd = *claim = open(l->node, O_RDWR | O_EXCL | O_CLOEXEC | O_NOFOLLOW);
+      if (fd < 0 || flock(fd, LOCK_EX | LOCK_NB) || dm_in_use(l) ||
+          !dm_scan(&check, l->node) || memcmp(l, &check, sizeof check))
+        return dm_fail("Disk changed or busy. Table unchanged. Inspect FS.");
+      return dm_commit(l, row, op, arg, binary, claim, 1);
     }
     if (ok && !*dm_error) {
       ok = ped_disk_commit_to_dev(d);
@@ -440,6 +485,16 @@ static int dm_commit(Layout *l, int row, int op, const char *arg, int binary,
   if (d)
     ped_disk_destroy(d);
   ped_device_destroy(dev);
+  if (ok && new_size > s->size) {
+    close(fd);
+    *claim = -1;
+    Slice after = *s;
+    after.size = new_size;
+    if (dm_sys(l->node, "diskseq") != l->seq || !dm_kernel_matches(&after) ||
+        !dm_resize_fs(s, new_size))
+      return dm_fail(
+          "Partition grown. FS growth failed. See /run/rebit-resize.log");
+  }
   if (!ok && !*dm_error)
     dm_fail("Parted rejected the change.");
   return ok;
@@ -471,7 +526,10 @@ static int dm_apply(Layout *l, int row, int op, const char *arg, int binary) {
       return dm_fail("Partition changed. Refresh.");
     return dm_format(s, arg);
   } else
-    ok = dm_commit(l, row, op, arg, binary, fd);
-  close(fd);
+    ok = dm_commit(l, row, op, arg, binary, &fd, 0);
+  if (fd >= 0)
+    close(fd);
   return ok;
 }
+
+#include "queue.h"
