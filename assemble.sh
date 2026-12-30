@@ -23,7 +23,7 @@ tty1::respawn:/bin/session
 INIT
 
 # Preserve dependency order, then discard each module's archive after loading.
-for mod in xhci_pci ehci_pci uhci_hcd ohci_pci usbhid hid_generic psmouse mousedev \
+for mod in xhci_pci ehci_pci uhci_hcd ohci_pci usbhid hid_generic psmouse mousedev loop isofs \
     sd_mod usb_storage uas ahci nvme virtio_pci virtio_blk ext4 vfat nls_cp437 \
     nls_iso8859-1 nls_utf8 exfat ntfs3; do
     modprobe -S "$k" --show-depends "$mod" >> /tmp/deps
@@ -33,7 +33,7 @@ awk '$1=="insmod" && !seen[$2]++ {print $2}' /tmp/deps | while read -r file; do
     basename "$file" >> "$r/etc/modules"
 done
 if [ -f gui.c ]; then
-    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm
+    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm -lblkid
     ldd "$r/bin/gui" | awk '{print ($2=="=>" ? $3 : $1)}' | while read -r f; do
         cp -L "$f" "$r$f"
     done

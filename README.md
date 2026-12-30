@@ -1,8 +1,20 @@
 # ReBit
 
-A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a read-only disk list and power controls.
+A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a read-only file browser and power controls.
 
-![ReBit graphical terminal](terminal.png)
+[ReBit 0.3 update notes](UPDATE-0.3.md)
+
+![ReBit File System](files.png)
+
+## File System
+
+- Click the yellow folder on the desktop. Select a drive in This PC or the sidebar. Click a folder to enter it. The terminal session stays open in the background.
+- Use left and right arrows for history, Backspace for the parent folder, and Esc for This PC. Ctrl+R refreshes the current view. Refresh This PC to rescan drives.
+- Hidden files are visible by default. Use Ctrl+H or the Hidden button to toggle dotfiles and supported Windows hidden attributes.
+- Use the wheel over the sidebar or list to scroll. Arrow keys and Enter select and open rows. Click a text file on a mounted drive for a limited preview. Click the preview to return.
+- Supported types include ext2/3/4, FAT, exFAT, NTFS and ISO 9660. Select the partition containing the filesystem. Locked volumes need unlocking outside the browser. No automatic repair, writes or execution.
+- This PC or closing File System releases its mount. Switching to the terminal preserves the current folder. The browser never writes to a drive. Root commands can.
+
 
 ## Boot
 
@@ -20,6 +32,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 | Ctrl+Space, Tab, Enter | Show desktop, cycle through apps and system actions, then select |
 | Ctrl+T | Open or restore the terminal |
 | Esc | Dismiss a dialog or restore the terminal |
+| Mouse wheel or Page Up / Page Down | Scroll terminal output |
 | Ctrl+G | Switch between terminal and drives |
 | `exit` | Close the terminal window |
 | `fdisk -l` | Print disks and partitions |
@@ -29,7 +42,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 Drag the title bar to move the window. Minimize preserves the shell. Closing the terminal ends its session. Disk Management shares the window with Terminal and leaves the shell running. Console, Reboot and Shut down ask for confirmation. Tab switches the selected button and Enter activates it.
 
-File System, Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned features. No firmware editing or downloads are implemented.
+Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned features. No firmware editing or downloads are implemented.
 
 ## Storage and limits
 
@@ -50,6 +63,16 @@ sh vm.sh uefi      # UEFI instead
 ```
 
 Click inside the VM to capture the mouse. Press Ctrl+Alt+G to release it. Close the window to stop the VM. For the QEMU monitor without a display use `HEADLESS=1 sh vm.sh`.
+
+### Sample drives
+
+Generate local disposable test images with a C compiler, e2fsprogs, dosfstools, mtools and ntfs-3g including development headers. QEMU uses temporary overlays. No physical drives are passed through.
+
+```sh
+sh test-disks.sh
+TEST_DISKS=1 sh vm.sh
+(cd dist/tests && sha256sum -c hashes)
+```
 
 Alternatively, with a native QEMU installation run
 

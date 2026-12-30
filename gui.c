@@ -80,13 +80,15 @@ static unsigned rgb(VTermColor c) {
   return c.rgb.red * 65536u + c.rgb.green * 256u + c.rgb.blue;
 }
 
+#include "scroll.h"
 static void shell(void) {
   VTermPos cursor;
   vterm_state_get_cursorpos(vterm_obtain_state(term), &cursor);
   for (int j = 0; j < rows; j++)
     for (int i = 0; i < cols; i++) {
       VTermScreenCell cell = {0};
-      vterm_screen_get_cell(screen, (VTermPos){j, i}, &cell);
+      if (!read_cell(j, i, &cell))
+        continue;
       unsigned fg = VTERM_COLOR_IS_DEFAULT_FG(&cell.fg) ? ink : rgb(cell.fg);
       unsigned base = VTERM_COLOR_IS_DEFAULT_BG(&cell.bg) ? bg : rgb(cell.bg);
       int x = wx + 16 + i * cw, y = wy + 56 + j * ch;
@@ -97,9 +99,15 @@ static void shell(void) {
       }
       box(x, y, cw, ch, base);
       glyph(x, y, cell.chars[0], fg, base);
-      if (i == cursor.col && j == cursor.row)
+      if (!offset && i == cursor.col && j == cursor.row)
         box(x, y + 20, cw, 2, mint);
     }
+  if (used) {
+    int h = rows * ch, thumb = clamp(h * rows / (rows + used), 12, h);
+    box(wx + ww - 9, wy + 56, 4, h, panel);
+    box(wx + ww - 9, wy + 56 + (h - thumb) * (used - offset) / used, 4, thumb,
+        offset ? mint : dim);
+  }
 }
 
 static void disks(void) {
@@ -276,6 +284,7 @@ static int inside(int x, int y, int w, int h) {
   return mx >= x && mx < x + w && my >= y && my < y + h;
 }
 static int step(void) { return clamp((height - 62) / 7, 58, 98); }
+#include "files.h"
 static int hit(void) {
   int bx = width / 2, by = height / 2;
   if (modal) {
@@ -298,7 +307,7 @@ static int hit(void) {
   }
   if (!hidden && inside(wx, wy, ww, wh)) {
     if (my >= wy + 42)
-      return -1;
+      return drives == FILES ? file_hit() : -1;
     if (mx >= wx + ww - 40)
       return CLOSE;
     if (mx >= wx + ww - 80)
@@ -333,7 +342,11 @@ static void draw(void) {
   int bar = height - 52;
   box(0, bar, width, 52, 0x0c1523);
   button(CONSOLE, 8, bar + 8, 99, "Console", dim);
-  button(TASK, 116, bar + 8, 130, drives ? "Drives" : ">_  Terminal", mint);
+  button(TASK, 116, bar + 8, 130,
+         drives == FILES ? "Files"
+         : drives        ? "Drives"
+                         : ">_  Terminal",
+         mint);
   if (!hidden)
     box(135, bar + 48, 92, 3, mint);
   if (width >= 860) {
@@ -356,10 +369,15 @@ static void draw(void) {
     roundbox(wx, wy, ww, 42, 11, panel);
     box(wx, wy + 26, ww, 16, panel);
     roundbox(wx + 14, wy + 10, 24, 22, 5, mint);
-    text(wx + 26, wy + 8, drives ? "D" : ">_", 14, bg, 1);
+    text(wx + 26, wy + 8,
+         drives == FILES ? "F"
+         : drives        ? "D"
+                         : ">_",
+         14, bg, 1);
     text(wx + 50, wy + 9,
-         drives ? "Disk Management   /   View only"
-                : "Terminal   /   root@rebit",
+         drives == FILES ? "File System   /   Read only"
+         : drives        ? "Disk Management   /   View only"
+                         : "Terminal   /   root@rebit",
          15, ink, 0);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
@@ -376,7 +394,9 @@ static void draw(void) {
         line(x - 5, y + 5, x + 5, y - 5, ink);
       }
     }
-    if (drives)
+    if (drives == FILES)
+      file_draw();
+    else if (drives)
       disks();
     else if (term)
       shell();
@@ -418,6 +438,7 @@ static void stop_shell(void) {
   kill(child, SIGHUP);
   waitpid(child, NULL, WNOHANG);
   vterm_free(term);
+  clear_lines(NULL);
   term = NULL;
   if (!drives)
     hidden = 1;
@@ -435,11 +456,11 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.2\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.3\033[0m     Live maintenance shell\n\n"
            "  fdisk -l      List disks and partitions\n"
            "  free -m       Show memory usage\n"
            "  mount         List mounted filesystems\n\n"
-           "  Ctrl+G        Switch to drives\n"
+           "  PgUp / PgDn   Scroll terminal history\n"
            "  Ctrl+Space    Select desktop apps\n\n");
     fflush(stdout);
     execl("/bin/sh", "sh", "-i", NULL);
@@ -448,12 +469,19 @@ static void start_shell(void) {
   term = vterm_new(rows, cols);
   vterm_set_utf8(term, 1);
   screen = vterm_obtain_screen(term);
+  vterm_screen_set_callbacks(screen, &callbacks, NULL);
   vterm_screen_enable_altscreen(screen, 1);
   vterm_screen_reset(screen, 1);
 }
 static void action(int id) {
   focus = -1;
   switch (id) {
+  case FILES:
+    if (!nvol)
+      scan();
+    drives = FILES;
+    hidden = 0;
+    break;
   case TERM:
     drives = 0;
     hidden = 0;
@@ -467,7 +495,7 @@ static void action(int id) {
     if (!hidden)
       hidden = 1;
     else
-      action(drives ? DISK : TERM);
+      action(drives);
     break;
   case MIN:
     hidden = 1;
@@ -477,6 +505,8 @@ static void action(int id) {
     geometry();
     break;
   case CLOSE:
+    if (drives == FILES)
+      close_browser();
     if (drives) {
       drives = 0;
       hidden = !term;
@@ -496,7 +526,9 @@ static void action(int id) {
     modal = 0;
     break;
   default:
-    if (id >= FILES && id <= CONSOLE) {
+    if (id >= BACK)
+      file_action(id);
+    else if (id >= BOOT && id <= CONSOLE) {
       modal = id;
       focus = id >= RESTART ? CANCEL : OK;
     }
@@ -518,21 +550,61 @@ static void key(char *buf, int n) {
   else if (n == 1 && c == 0) {
     hidden = 1;
     focus = 0;
-  } else if (hidden || focus >= 0 || drives) {
+  } else if (n == 1 && c == 5 && (!term || drives || hidden))
+    action(FILES);
+  else if (!hidden && drives == FILES && focus < 0)
+    file_key(buf, n);
+  else if (hidden || focus >= 0 || drives) {
     if (c == 9)
       focus = (focus + 1) % 10;
     if (c == 13)
       action(focus < 0 ? TERM : focus);
     if (c == 27)
       action(TERM);
-  } else if (master >= 0)
-    write(master, buf, n);
+  } else if (master >= 0) {
+    if (matches(buf, n, "\033[5~"))
+      offset = clamp(offset + rows - 1, 0, used);
+    else if (matches(buf, n, "\033[6~"))
+      offset = clamp(offset - rows + 1, 0, used);
+    else {
+      offset = 0;
+      write(master, buf, n);
+    }
+  }
+}
+static int packet = 3;
+static int connect_mouse(void) {
+  int fd = open("/dev/input/mice", O_RDWR | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0)
+    return -1;
+  // Linux mousedev starts in 3-byte PS/2 mode. Negotiate IntelliMouse wheel
+  // packets.
+  unsigned char commands[] = {0xf3, 200, 0xf3, 100, 0xf3, 80, 0xf2}, ack[2];
+  packet = 3;
+  for (size_t i = 0; i < sizeof commands; i++) {
+    if (write(fd, commands + i, 1) != 1)
+      break;
+    int len = read(fd, ack, i == sizeof commands - 1 ? 2 : 1);
+    if (len < 1 || ack[0] != 0xfa)
+      break;
+    if (len == 2 && ack[1] == 3)
+      packet = 4;
+  }
+  return fd;
 }
 static int pointer(void) {
-  unsigned char b[3];
+  unsigned char b[4];
   static int pressed;
   int redraw = 0;
-  while (read(mouse, b, 3) == 3) {
+  while (read(mouse, b, packet) == packet) {
+    if (packet == 4 && b[3] && !modal && !hidden && inside(wx, wy, ww, wh)) {
+      int delta = (int8_t)b[3] * 3;
+      if (drives == FILES)
+        file_scroll(delta);
+      else if (!drives)
+        offset = clamp(offset - delta, 0, used);
+      redraw = 1;
+    }
     int before = hit(), left = b[0] & 1;
     mx = clamp(mx + (int)b[1] - ((b[0] & 16) ? 256 : 0), 0, width - 1);
     my = clamp(my - (int)b[2] + ((b[0] & 32) ? 256 : 0), 0, height - 1);
@@ -579,6 +651,7 @@ static void present(int full) {
   }
 }
 int main(void) {
+  setlocale(LC_CTYPE, "C.UTF-8");
   struct fb_var_screeninfo v;
   struct fb_fix_screeninfo f;
   struct termios raw;
@@ -612,7 +685,7 @@ int main(void) {
   savedX = (width - ww + 150) / 2;
   savedY = (height - 52 - wh) / 2;
   geometry();
-  mouse = open("/dev/input/mice", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  mouse = connect_mouse();
   raw = old;
   cfmakeraw(&raw);
   if (ioctl(0, KDSETMODE, KD_GRAPHICS) || tcsetattr(0, TCSANOW, &raw)) {
@@ -624,7 +697,7 @@ int main(void) {
   time_t last = 0;
   while (running == 1) {
     time_t now = time(NULL);
-    if (now / 60 != last / 60 || (drives && now != last))
+    if (now / 60 != last / 60 || (drives == DISK && now != last))
       redraw = 1;
     last = now;
     if (redraw)
@@ -663,10 +736,11 @@ int main(void) {
     if (p[2].revents & POLLIN)
       redraw |= pointer();
     if (mouse < 0)
-      mouse = open("/dev/input/mice", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+      mouse = connect_mouse();
     while (waitpid(-1, NULL, WNOHANG) > 0) {
     }
   }
+  close_browser();
   stop_shell();
   tcsetattr(0, TCSANOW, &old);
   ioctl(0, KDSETMODE, KD_TEXT);
