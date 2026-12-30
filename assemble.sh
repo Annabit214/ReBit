@@ -32,11 +32,56 @@ awk '$1=="insmod" && !seen[$2]++ {print $2}' /tmp/deps | while read -r file; do
     cp "$file" "$r/modules/"
     basename "$file" >> "$r/etc/modules"
 done
-if [ -f gui.c ]; then
-    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm -lblkid
-    ldd "$r/bin/gui" | awk '{print ($2=="=>" ? $3 : $1)}' | while read -r f; do
+# Replace selected BusyBox links without ever writing through a symlink.
+# Copy just the tools and their shared library closure into the RAM image.
+libraries() {
+    ldd "$1" | awk '{print ($2=="=>" ? $3 : $1)}' | while read -r f; do
         cp -L "$f" "$r$f"
     done
+}
+for tool in parted partprobe lsblk blkid fdisk cfdisk sfdisk partx findmnt wipefs \
+    blockdev lscpu losetup mountpoint uuidgen lslocks dmesg e2label dumpe2fs \
+    e2fsck mke2fs tune2fs resize2fs fatlabel mkfs.fat fsck.fat exfatlabel mkfs.exfat fsck.exfat; do
+    f=$(command -v "$tool")
+    for dir in bin sbin usr/bin usr/sbin; do rm -f "$r/$dir/$tool"; done
+    cp -L "$f" "$r$f"
+    libraries "$f"
+done
+for fs in ext2 ext3 ext4; do
+    ln -sf mke2fs "$r/sbin/mkfs.$fs"
+    ln -sf e2fsck "$r/sbin/fsck.$fs"
+done
+ln -sf mkfs.fat "$r/sbin/mkfs.vfat"
+ln -sf fsck.fat "$r/sbin/fsck.vfat"
+cp /etc/mke2fs.conf "$r/etc/"
+mkdir -p "$r/etc/terminfo/x" "$r/etc/terminfo/l"
+cp /etc/terminfo/x/xterm "$r/etc/terminfo/x/"
+cp /etc/terminfo/l/linux "$r/etc/terminfo/l/"
+cp COPYING "$r/etc/COPYING"
+cat >"$r/bin/rebit-help" <<\HELP
+#!/bin/sh
+cat <<EOF
+ReBit 0.6   /   Command guide
+  gui                   Start the desktop from the text console
+  rebit-disk --help     View and edit partitions with review
+  lsblk -f              Filesystems, labels and UUIDs
+  findmnt               Mounted volumes
+  ls -la                Include hidden dotfiles
+  cp, mv, rm, mkdir     Copy, move/rename, delete and create directories
+  vi FILE               Edit text. :w saves, :w NAME writes a copy
+  hexdump -C FILE       Binary view (pipe through less)
+  free -m, top, lscpu   Memory, processes and CPU
+  busybox --list        List the built-in tools
+  poweroff, reboot      System controls
+Root tools bypass desktop safeguards. Use only on backed-up, offline disks.
+EOF
+HELP
+chmod +x "$r/bin/rebit-help"
+gcc -Os -Wall -Wextra -s disk-cli.c -o "$r/bin/rebit-disk" -lparted -lblkid
+libraries "$r/bin/rebit-disk"
+if [ -f gui.c ]; then
+    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm -lblkid -lparted
+    libraries "$r/bin/gui"
     cp /usr/share/fonts/dejavu/DejaVuSansMono.ttf "$r/etc/mono.ttf"
     cp /usr/share/fonts/dejavu/DejaVuSans.ttf "$r/etc/ui.ttf"
 fi

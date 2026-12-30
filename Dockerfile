@@ -4,3 +4,4 @@ RUN apk add --no-cache gcc musl-dev linux-headers libvterm-dev freetype-dev font
     apk fetch --no-cache linux-lts && tar -xzf linux-lts-*.apk boot lib/modules && rm linux-lts-*.apk
 WORKDIR /src
 RUN apk add --no-cache util-linux-dev
+RUN apk add --no-cache parted-dev parted util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs ncurses-terminfo-base

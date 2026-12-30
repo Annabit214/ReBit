@@ -1,8 +1,29 @@
 # ReBit
 
-A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor and power controls.
+A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, Disk Management and power controls.
 
-[ReBit 0.5 update notes](UPDATE-0.5.md)
+[ReBit 0.6 update notes](UPDATE-0.6.md)
+
+![ReBit Disk Management in a test VM](disks.png)
+
+## Disk Management
+
+- Open **Disks** or press Ctrl+G. Select a drive with the left/right buttons or arrow keys. Refresh with Ctrl+R after connecting a drive. Select a colored segment or row to inspect a partition.
+- Toggle **MB/GB** and **MiB/GiB** for decimal or binary units in Disks and Files. Settings last for the desktop session. Unallocated space lies outside partitions. The map hides gaps smaller than 1 MiB and gives small partitions a minimum display width.
+- Back up first. Close Files to release its mounts and unmount any remaining partitions on the target disk. Verify the target by device, model, capacity and contents. Never edit an active or hibernated system.
+- **Writes off** enables one Disk Management change. File System has its own switch. Check the operation and target, type the displayed disk identifier and click **Apply**. Esc cancels before apply. There is no undo. Wait for completion before unplugging. Refresh This PC after changes.
+- **New GPT** initializes a disk with no detected signature and zeroed first and last MiB. These checks cannot prove the disk is empty.
+- **New** creates a Linux-type primary partition in unallocated space. Enter a whole number of MB or MiB, or `max`. The start aligns to a 1 MiB boundary. Size rounds down to whole sectors.
+- **Rename** sets the GPT partition name, distinct from the filesystem label. Use up to 36 ASCII letters, digits, spaces or `._+-`.
+- **Format** creates ext4, FAT32 or exFAT. Existing data can be lost. Partition type codes remain unchanged. **Delete** removes a partition entry. Neither action securely erases the underlying data.
+- Primary GPT and simple MBR layouts only. No extended MBR editing, graphical resizing or moving. See [GParted source notes](UPSTREAM.md).
+
+## Terminal tools
+
+- `rebit-help` lists common tasks. `busybox --list` shows the built-in commands. Use `lsblk -f`, `findmnt` and `blkid` to identify volumes.
+- `rebit-disk --help` shows the shared partition manager. Use `rebit-disk /dev/sdX` with the actual whole disk path to list rows. Add `--binary` before the device for MiB/GiB.
+- Append `new ROW SIZE`, `rename ROW NAME`, `format ROW ext4|fat32|exfat`, `delete ROW` or `init 1` to request one operation. ROW is the current list index, including free space. List again after each operation. Changes require typing the confirmation in a terminal.
+- Additional commands include `parted`, `partprobe`, `fdisk`, `cfdisk`, `sfdisk`, `partx`, `wipefs`, `e2fsck`, `resize2fs`, `e2label`, `fatlabel` and `exfatlabel`. Direct root commands bypass ReBit's write switches.
 
 ![ReBit desktop](windows.png)
 
@@ -64,8 +85,8 @@ Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned 
 - GRUB reads the kernel and compressed initramfs from USB. ReBit runs from RAM after boot. Files in the live root disappear at shutdown.
 - No automatic disk mounts or swap activation. Linux still probes devices and reads partition tables. The root shell has full write access. There is no write blocker.
 - Includes USB mass storage, AHCI, NVMe, VirtIO block, ext4, Btrfs, FAT, exFAT and NTFS3 drivers. Check `/run/drivers.log` for load errors.
-- The GUI draws directly to a 32-bit RGB framebuffer (640×480 minimum) using FreeType, DejaVu Sans Mono and libvterm. The drive list shows the first devices that fit. Use `cat /proc/partitions` for the full list.
-- No networking service, installer, persistent overlay or graphical partition editor. Use only on trusted machines. This is an early prototype.
+- The GUI draws directly to a 32-bit RGB framebuffer (640×480 minimum) using FreeType, DejaVu Sans Mono and libvterm. Use `cat /proc/partitions` for the full kernel list.
+- No networking service, installer, or persistent overlay. Use only on trusted machines. This is an early prototype.
 
 ## Virtual USB test
 

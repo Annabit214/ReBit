@@ -191,26 +191,6 @@ static void shell(void) {
   }
 }
 
-static void disks(void) {
-  char line[256], name[80];
-  unsigned long long blocks;
-  int y = wy + 102;
-  label(wx + 20, wy + 66, "DEVICE                    SIZE", mint, bg);
-  FILE *f = fopen("/proc/partitions", "r");
-  if (!f)
-    return;
-  while (fgets(line, sizeof line, f) && y < wy + wh - 36) {
-    if (sscanf(line, "%*u %*u %llu %79s", &blocks, name) != 2)
-      continue;
-    if (!strncmp(name, "ram", 3) || !strncmp(name, "loop", 4))
-      continue;
-    snprintf(line, sizeof line, "/dev/%-16s %8.1f MiB", name, blocks / 1024.);
-    label(wx + 20, y, line, ink, bg);
-    y += 30;
-  }
-  fclose(f);
-}
-
 static void text(int x, int y, const char *s, int size, unsigned color,
                  int center) {
   face = ui;
@@ -336,8 +316,11 @@ static int step(void) { return clamp((height - 58) / 8, 52, 98); }
 #include "files.h"
 #include "operations.h"
 
+#include "disk-ui.h"
 #include "editor.h"
 static int hit(void) {
+  if (dialog)
+    return disk_dialog_hit();
   if (menu || prompt)
     return overlay_hit();
   int bx = width / 2, by = height / 2;
@@ -365,6 +348,7 @@ static int hit(void) {
   if (app >= 0) {
     if (my >= wy + 42)
       return drives == EDITOR  ? editor_hit()
+             : drives == DISK  ? disk_hit()
              : drives == FILES ? file_hit()
                                : -1;
     if (mx >= wx + ww - 40)
@@ -440,8 +424,9 @@ static void draw(void) {
          drives == EDITOR  ? (doc.binary ? "Hex Viewer" : "Text Editor")
          : drives == FILES ? (writable() ? "File System   /   Read & write"
                                          : "File System   /   Read only")
-         : drives          ? "Disk Management   /   View only"
-                           : "Terminal   /   root@rebit",
+         : drives
+             ? (armed ? "Disk Management   /   Writes on" : "Disk Management")
+             : "Terminal   /   root@rebit",
          15, ink, 0);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
@@ -468,6 +453,8 @@ static void draw(void) {
       shell();
   }
   drives = active;
+  if (dialog)
+    disk_dialog();
   if (menu || prompt)
     file_overlay();
   if (modal) {
@@ -526,10 +513,10 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.5\033[0m     Live maintenance shell\n\n"
-           "  fdisk -l      List disks and partitions\n"
-           "  free -m       Show memory usage\n"
-           "  mount         List mounted filesystems\n\n"
+    printf("\033[96mReBit  0.6\033[0m     Live maintenance shell\n\n"
+           "  lsblk         List disks and partitions\n"
+           "  rebit-help    Browse commands\n"
+           "  rebit-disk --help   Partition manager\n\n"
            "  PgUp / PgDn   Scroll terminal history\n"
            "  Ctrl+Space    Select desktop apps\n\n");
     fflush(stdout);
@@ -565,6 +552,8 @@ static void action(int id) {
     start_shell();
     break;
   case DISK:
+    if (!windows[DISK].opened)
+      disk_refresh();
     raise_app(DISK);
     break;
   case MIN:
@@ -575,6 +564,8 @@ static void action(int id) {
     geometry();
     break;
   case CLOSE:
+    if (drives == DISK)
+      armed = 0;
     if (drives == EDITOR)
       edit_action(EDIT_BACK);
     else if (drives == TERM)
@@ -607,7 +598,9 @@ static void action(int id) {
     modal = 0;
     break;
   default:
-    if (id >= BACK)
+    if (id >= D_PREV)
+      disk_action(id);
+    else if (id >= BACK)
       file_action(id);
     else if (id >= BOOT && id <= CONSOLE) {
       modal = id;
@@ -617,6 +610,10 @@ static void action(int id) {
 }
 static void key(char *buf, int n) {
   unsigned c = buf[0];
+  if (dialog) {
+    disk_key(buf, n);
+    return;
+  }
   if (menu || prompt) {
     overlay_key(buf, n);
     return;
@@ -656,6 +653,8 @@ static void key(char *buf, int n) {
     }
   } else if (n == 1 && c == 5 && (!term || drives || hidden))
     action(FILES);
+  else if (!hidden && drives == DISK && focus < 0)
+    disk_key(buf, n);
   else if (!hidden && drives == FILES && focus < 0)
     file_key(buf, n);
   else if (hidden || focus >= 0 || drives) {
@@ -701,10 +700,12 @@ static int pointer(void) {
   static int pressed, right;
   int redraw = 0;
   while (read(mouse, b, packet) == packet) {
-    if (packet == 4 && b[3] && !modal && !menu && !prompt && !hidden &&
-        inside(wx, wy, ww, wh)) {
+    if (packet == 4 && b[3] && !modal && !menu && !prompt && !dialog &&
+        !hidden && inside(wx, wy, ww, wh)) {
       int delta = (int8_t)b[3] * 3;
-      if (drives == EDITOR)
+      if (drives == DISK)
+        disk_select(sel + delta);
+      else if (drives == EDITOR)
         editor_scroll(delta);
       else if (drives == FILES)
         file_scroll(delta);
@@ -720,7 +721,7 @@ static int pointer(void) {
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
     }
-    if (!pressed && !modal && !menu && !prompt &&
+    if (!pressed && !modal && !menu && !prompt && !dialog &&
         (left || ((b[0] & 2) && !right))) {
       int target = window_at();
       if (target >= 0 && target != drives) {
@@ -730,7 +731,8 @@ static int pointer(void) {
     }
     if ((b[0] & 2) && !right && !pressed) {
       menu = 0;
-      context_menu();
+      if (!dialog)
+        context_menu();
       redraw = 1;
     }
     right = b[0] & 2;
@@ -822,7 +824,7 @@ int main(void) {
   time_t last = 0;
   while (running == 1) {
     time_t now = time(NULL);
-    if (now / 60 != last / 60 || (drives == DISK && now != last))
+    if (now / 60 != last / 60)
       redraw = 1;
     last = now;
     if (redraw)

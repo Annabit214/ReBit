@@ -292,12 +292,14 @@ static void scan(void) {
     if (p) {
       const char *s;
       blkid_probe_enable_partitions(p, 1);
+      blkid_probe_set_partitions_flags(p, BLKID_PARTS_ENTRY_DETAILS);
       if (blkid_do_safeprobe(p) == 0) {
         if (!blkid_probe_lookup_value(p, "TYPE", &s, NULL))
           snprintf(v.type, sizeof v.type, "%s", s);
         else if (!blkid_probe_lookup_value(p, "PTTYPE", &s, NULL))
           snprintf(v.type, sizeof v.type, "%s disk", s);
-        if (!blkid_probe_lookup_value(p, "LABEL", &s, NULL))
+        if (!blkid_probe_lookup_value(p, "LABEL", &s, NULL) ||
+            !blkid_probe_lookup_value(p, "PART_ENTRY_NAME", &s, NULL))
           snprintf(v.label, sizeof v.label, "%s", s);
       }
       blkid_free_probe(p);
@@ -619,15 +621,18 @@ static void fit(int x, int y, int w, const char *p, unsigned color, int size) {
   }
   face = mono;
 }
+static int binary_units;
 static void human(char *s, size_t len, unsigned long long bytesize) {
-  const char *units[] = {"B", "KiB", "MiB", "GiB", "TiB", "PiB"};
+  const char *units[][6] = {{"B", "kB", "MB", "GB", "TB", "PB"},
+                            {"B", "KiB", "MiB", "GiB", "TiB", "PiB"}};
+  int base = binary_units ? 1024 : 1000;
   double value = bytesize;
   int i = 0;
-  while (value >= 1024 && i < 5) {
-    value /= 1024;
+  while (value >= base && i < 5) {
+    value /= base;
     i++;
   }
-  snprintf(s, len, i ? "%.1f %s" : "%.0f %s", value, units[i]);
+  snprintf(s, len, i ? "%.1f %s" : "%.0f %s", value, units[binary_units][i]);
 }
 static void file_draw(void) {
   int left = wx + sidebar(), right = wx + ww, bottom = wy + wh,
