@@ -1,8 +1,8 @@
 # ReBit
 
-A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a read-only file browser and power controls.
+A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor and power controls.
 
-[ReBit 0.3 update notes](UPDATE-0.3.md)
+[ReBit 0.4 update notes](UPDATE-0.4.md)
 
 ![ReBit File System](files.png)
 
@@ -11,10 +11,18 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Click the yellow folder on the desktop. Select a drive in This PC or the sidebar. Click a folder to enter it. The terminal session stays open in the background.
 - Use left and right arrows for history, Backspace for the parent folder, and Esc for This PC. Ctrl+R refreshes the current view. Refresh This PC to rescan drives.
 - Hidden files are visible by default. Use Ctrl+H or the Hidden button to toggle dotfiles and supported Windows hidden attributes.
-- Use the wheel over the sidebar or list to scroll. Arrow keys and Enter select and open rows. Click a text file on a mounted drive for a limited preview. Click the preview to return.
-- Supported types include ext2/3/4, FAT, exFAT, NTFS and ISO 9660. Select the partition containing the filesystem. Locked volumes need unlocking outside the browser. No automatic repair, writes or execution.
-- This PC or closing File System releases its mount. Switching to the terminal preserves the current folder. The browser never writes to a drive. Root commands can.
+- Use the wheel over the sidebar or list to scroll. Arrow keys and Enter select and open rows.
 
+### Working with files
+
+- Open a partition to inspect it read-only. ReBit checks for Linux distribution names, Windows system files and EFI boot folders. Device letters can change between boots. Check the size and contents before writing.
+- Right-click a row for file actions or the background for Paste, New folder and New text file. Select **Allow writes** (Ctrl+W) and confirm on the destination. For moves, enable writes on both volumes before cutting. Switching access can clear the clipboard.
+- Copy (Ctrl+C), Cut (Ctrl+X) and Paste (Ctrl+V) work on one regular file at a time. Paste refuses existing names. Transfers can block the UI until finished. Copies and cross-volume moves transfer file contents only. Permissions, ownership, timestamps, alternate streams and other metadata can be lost.
+- Rename with F2. Delete permanently removes a file or empty folder after confirmation. No trash or undo.
+- Click a file to open Text Editor. Ctrl+S saves editable text up to 256 KiB. Esc returns to the folder. Binary and oversized files show up to 256 KiB in read-only hex. Saving replaces the file and may change metadata. Avoid editing system files.
+- Supported filesystems include ext2/3/4, Btrfs, FAT, exFAT, NTFS and ISO 9660. Live RAM and the ReBit image are protected in the GUI. Encrypted volumes need external unlocking.
+- Fully shut Windows down before writing to NTFS. A basic hibernation check cannot detect every unsafe state. Avoid writes on damaged or suspended filesystems. Back up data first.
+- Opened drives can stay mounted across folder changes. Switch writable drives back to read-only and close File System before shutdown. Wait for power-off before unplugging drives.
 
 ## Boot
 
@@ -48,7 +56,7 @@ Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned 
 
 - GRUB reads the kernel and compressed initramfs from USB. ReBit runs from RAM after boot. Files in the live root disappear at shutdown.
 - No automatic disk mounts or swap activation. Linux still probes devices and reads partition tables. The root shell has full write access. There is no write blocker.
-- Includes USB mass storage, AHCI, NVMe, VirtIO block, ext4, FAT, exFAT and NTFS3 drivers. Check `/run/drivers.log` for load errors.
+- Includes USB mass storage, AHCI, NVMe, VirtIO block, ext4, Btrfs, FAT, exFAT and NTFS3 drivers. Check `/run/drivers.log` for load errors.
 - The GUI draws directly to a 32-bit RGB framebuffer (640×480 minimum) using FreeType, DejaVu Sans Mono and libvterm. The drive list shows the first devices that fit. Use `cat /proc/partitions` for the full list.
 - No networking service, installer, persistent overlay or graphical partition editor. Use only on trusted machines. This is an early prototype.
 
@@ -66,7 +74,7 @@ Click inside the VM to capture the mouse. Press Ctrl+Alt+G to release it. Close 
 
 ### Sample drives
 
-Generate local disposable test images with a C compiler, e2fsprogs, dosfstools, mtools and ntfs-3g including development headers. QEMU uses temporary overlays. No physical drives are passed through.
+Generate local disposable test images with a C compiler, e2fsprogs, dosfstools, mtools and ntfs-3g including development headers. Sample Linux, Sample FAT and Sample NTFS contain test documents. They have no installed operating systems. Changes disappear when QEMU exits. No physical drives are passed through.
 
 ```sh
 sh test-disks.sh

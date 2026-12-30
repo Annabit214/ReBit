@@ -138,6 +138,7 @@ enum {
   DRIVERS,
   BIOS,
   MOD,
+  EDITOR,
   RESTART,
   OFF,
   CONSOLE,
@@ -151,8 +152,8 @@ enum {
 };
 static const char *names[] = {"Terminal",    "Disk Management", "File System",
                               "Boot Config", "Drivers",         "BIOS",
-                              "BIOS Mod",    "Reboot",          "Shut down",
-                              "Text console"};
+                              "BIOS Mod",    "Text Editor",     "Reboot",
+                              "Shut down",   "Text console"};
 static const char *details[] = {
     "",
     "",
@@ -161,11 +162,12 @@ static const char *details[] = {
     "Find and download drivers for offline systems.",
     "View supported firmware settings.",
     "Advanced firmware tools.",
+    "",
     "Restart the PC now?",
     "Shut down the PC now?",
     "Leave the desktop and return to the text console?"};
 static const unsigned accents[] = {0x55e6bf, 0x82c5ff, 0xffcb73, 0xc2abff,
-                                   0x70dcf1, 0xf39dc0, 0xff9779};
+                                   0x70dcf1, 0xf39dc0, 0xff9779, 0x94dda8};
 static int savedX, savedY;
 static void text(int x, int y, const char *s, int size, unsigned color,
                  int center) {
@@ -242,6 +244,11 @@ static void icon(int id, int x, int y) {
     line(x + 5, y + 18, x + 10, y + 13, c);
     box(x + 14, y + 17, 7, 2, c);
     break;
+  case EDITOR:
+    roundbox(x + 3, y, 20, 26, 3, k);
+    for (int j = 5; j < 23; j += 5)
+      box(x + 6, y + j, j == 20 ? 8 : 14, 2, c);
+    break;
   case FILES:
     roundbox(x, y + 4, 12, 8, 2, k);
     roundbox(x, y + 7, 26, 17, 3, k);
@@ -283,9 +290,14 @@ static void icon(int id, int x, int y) {
 static int inside(int x, int y, int w, int h) {
   return mx >= x && mx < x + w && my >= y && my < y + h;
 }
-static int step(void) { return clamp((height - 62) / 7, 58, 98); }
+static int step(void) { return clamp((height - 58) / 8, 52, 98); }
 #include "files.h"
+#include "operations.h"
+
+#include "editor.h"
 static int hit(void) {
+  if (menu || prompt)
+    return overlay_hit();
   int bx = width / 2, by = height / 2;
   if (modal) {
     if (inside(bx + 64, by + 31, 132, 36))
@@ -307,7 +319,9 @@ static int hit(void) {
   }
   if (!hidden && inside(wx, wy, ww, wh)) {
     if (my >= wy + 42)
-      return drives == FILES ? file_hit() : -1;
+      return drives == EDITOR  ? editor_hit()
+             : drives == FILES ? file_hit()
+                               : -1;
     if (mx >= wx + ww - 40)
       return CLOSE;
     if (mx >= wx + ww - 80)
@@ -316,7 +330,7 @@ static int hit(void) {
       return MIN;
     return TITLE;
   }
-  for (int i = 0; i < 7; i++)
+  for (int i = 0; i < 8; i++)
     if (inside(4, 5 + i * step(), 146, step()))
       return i;
   return -1;
@@ -331,7 +345,7 @@ static void draw(void) {
     memcpy(pixels, wall, (size_t)width * height * 4);
   else
     box(0, 0, width, height, 0x122944);
-  for (int i = 0; i < 7; i++) {
+  for (int i = 0; i < 8; i++) {
     int y = 5 + i * step(), cy = y + (step() - 60) / 2;
     if (hit() == i || focus == i)
       roundbox(4, y, 146, step(), 10, 0x294861);
@@ -343,9 +357,10 @@ static void draw(void) {
   box(0, bar, width, 52, 0x0c1523);
   button(CONSOLE, 8, bar + 8, 99, "Console", dim);
   button(TASK, 116, bar + 8, 130,
-         drives == FILES ? "Files"
-         : drives        ? "Drives"
-                         : ">_  Terminal",
+         drives == EDITOR  ? "Text Editor"
+         : drives == FILES ? "Files"
+         : drives          ? "Drives"
+                           : ">_  Terminal",
          mint);
   if (!hidden)
     box(135, bar + 48, 92, 3, mint);
@@ -370,14 +385,17 @@ static void draw(void) {
     box(wx, wy + 26, ww, 16, panel);
     roundbox(wx + 14, wy + 10, 24, 22, 5, mint);
     text(wx + 26, wy + 8,
-         drives == FILES ? "F"
-         : drives        ? "D"
-                         : ">_",
+         drives == EDITOR  ? "T"
+         : drives == FILES ? "F"
+         : drives          ? "D"
+                           : ">_",
          14, bg, 1);
     text(wx + 50, wy + 9,
-         drives == FILES ? "File System   /   Read only"
-         : drives        ? "Disk Management   /   View only"
-                         : "Terminal   /   root@rebit",
+         drives == EDITOR  ? (doc.binary ? "Hex Viewer" : "Text Editor")
+         : drives == FILES ? (writable() ? "File System   /   Read & write"
+                                         : "File System   /   Read only")
+         : drives          ? "Disk Management   /   View only"
+                           : "Terminal   /   root@rebit",
          15, ink, 0);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
@@ -394,13 +412,17 @@ static void draw(void) {
         line(x - 5, y + 5, x + 5, y - 5, ink);
       }
     }
-    if (drives == FILES)
+    if (drives == EDITOR)
+      editor_draw();
+    else if (drives == FILES)
       file_draw();
     else if (drives)
       disks();
     else if (term)
       shell();
   }
+  if (menu || prompt)
+    file_overlay();
   if (modal) {
     int x = width / 2 - 220, y = height / 2 - 90;
     roundbox(x - 1, y - 1, 442, 182, 14, 0x637e93);
@@ -456,7 +478,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.3\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.4\033[0m     Live maintenance shell\n\n"
            "  fdisk -l      List disks and partitions\n"
            "  free -m       Show memory usage\n"
            "  mount         List mounted filesystems\n\n"
@@ -475,7 +497,30 @@ static void start_shell(void) {
 }
 static void action(int id) {
   focus = -1;
+  if (drives == EDITOR && id != EDITOR && id != MIN && id != MAX &&
+      id != TASK && id != TITLE && id < BACK) {
+    if (doc.dirty) {
+      ask(DISCARD_EDIT, doc.name);
+      hidden = 0;
+      return;
+    }
+    leave_editor();
+    if (id == CLOSE)
+      return;
+  }
   switch (id) {
+  case EDITOR:
+    hidden = 0;
+    if (doc.data) {
+      drives = EDITOR;
+      break;
+    }
+    if (!nvol)
+      scan();
+    drives = FILES;
+    strcpy(note, "Text Editor   /   Select a file, or right-click to create a "
+                 "text file.");
+    break;
   case FILES:
     if (!nvol)
       scan();
@@ -505,8 +550,8 @@ static void action(int id) {
     geometry();
     break;
   case CLOSE:
-    if (drives == FILES)
-      close_browser();
+    if (drives == FILES && !close_browser())
+      return;
     if (drives) {
       drives = 0;
       hidden = !term;
@@ -536,6 +581,14 @@ static void action(int id) {
 }
 static void key(char *buf, int n) {
   unsigned c = buf[0];
+  if (menu || prompt) {
+    overlay_key(buf, n);
+    return;
+  }
+  if (!modal && !hidden && drives == EDITOR) {
+    edit_key(buf, n);
+    return;
+  }
   if (modal) {
     if (c == 27)
       action(CANCEL);
@@ -556,7 +609,7 @@ static void key(char *buf, int n) {
     file_key(buf, n);
   else if (hidden || focus >= 0 || drives) {
     if (c == 9)
-      focus = (focus + 1) % 10;
+      focus = (focus + 1) % 11;
     if (c == 13)
       action(focus < 0 ? TERM : focus);
     if (c == 27)
@@ -594,12 +647,15 @@ static int connect_mouse(void) {
 }
 static int pointer(void) {
   unsigned char b[4];
-  static int pressed;
+  static int pressed, right;
   int redraw = 0;
   while (read(mouse, b, packet) == packet) {
-    if (packet == 4 && b[3] && !modal && !hidden && inside(wx, wy, ww, wh)) {
+    if (packet == 4 && b[3] && !modal && !menu && !prompt && !hidden &&
+        inside(wx, wy, ww, wh)) {
       int delta = (int8_t)b[3] * 3;
-      if (drives == FILES)
+      if (drives == EDITOR)
+        editor_scroll(delta);
+      else if (drives == FILES)
         file_scroll(delta);
       else if (!drives)
         offset = clamp(offset - delta, 0, used);
@@ -613,6 +669,12 @@ static int pointer(void) {
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
     }
+    if ((b[0] & 2) && !right && !pressed) {
+      menu = 0;
+      context_menu();
+      redraw = 1;
+    }
+    right = b[0] & 2;
     int id = hit();
     if (before != id || left != pressed)
       redraw = 1;

@@ -1,25 +1,44 @@
-// File browser. Only the selected volume is mounted. A read-only loop
-// device prevents filesystem recovery from writing to the source disk.
+// Volumes stay mounted while browsing. Write access is opt-in per volume.
 #include <blkid/blkid.h>
 #include <dirent.h>
 #include <limits.h>
+#include <linux/fs.h>
 #include <linux/loop.h>
 #include <linux/msdos_fs.h>
 #include <linux/openat2.h>
 #include <locale.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/syscall.h>
 #include <sys/xattr.h>
 #include <wchar.h>
 
-enum { BACK = 32, FORWARD, UP, REFRESH, SHOW, HOME, SIDE = 100, ROW = 1000 };
+enum {
+  BACK = 32,
+  FORWARD,
+  UP,
+  REFRESH,
+  SHOW,
+  HOME,
+  ACCESS,
+  MENU,
+  CONFIRM,
+  DISMISS,
+  EDIT_SAVE,
+  EDIT_BACK,
+  EDIT_NEW,
+  SIDE = 100,
+  ROW = 1000
+};
 struct volume {
   char node[80], type[40], label[128];
-  unsigned long long size;
+  unsigned long long size, seq;
+  char dir[32];
+  int rw, boot;
 };
 static struct volume volumes[512];
-static int nvol, side_top, selected, top, show_hidden = 1, active = -1;
+static int nvol, side_top, selected, top, show_hidden = 1;
 struct entry {
   char *name;
   off_t size;
@@ -28,9 +47,27 @@ struct entry {
 };
 static struct entry *items;
 static int count;
-static char note[256], mountdir[32];
-static char preview[8193];
-static int viewing, skip, lines;
+static char note[512];
+static void reset_clip(void);
+static void open_editor(const char *name);
+static void do_command(int id);
+static void file_overlay(void);
+static void fit(int, int, int, const char *, unsigned, int);
+static int prompt, menu;
+enum {
+  OPEN_ITEM = 50,
+  COPY_ITEM,
+  CUT_ITEM,
+  PASTE_ITEM,
+  RENAME_ITEM,
+  DELETE_ITEM,
+  NEW_FOLDER,
+  NEW_TEXT,
+  PROPS,
+  DISCARD_EDIT
+};
+static char clipname[NAME_MAX + 1];
+static int cutting;
 struct location {
   int drive;
   char path[PATH_MAX];
@@ -42,13 +79,158 @@ static int sidebar(void) { return ww < 600 ? 130 : 185; }
 static int visible(void) { return (wh - 150) / 29; }
 static int side_rows(void) { return (wh - 155) / 37; }
 static int total(void) { return here.drive < 0 ? nvol : count; }
-static void release_volume(void) {
-  if (active > 0) {
-    umount2(mountdir, MNT_DETACH);
-    rmdir(mountdir);
-    mountdir[0] = 0;
+static int writable(void) { return here.drive > 0 && volumes[here.drive].rw; }
+static int unmount_volume(struct volume *v) {
+  if (!*v->dir)
+    return 1;
+  if (umount(v->dir) < 0) {
+    snprintf(note, sizeof note, "Cannot unmount %s: %s", v->node,
+             strerror(errno));
+    return 0;
   }
-  active = -1;
+  rmdir(v->dir);
+  v->dir[0] = 0;
+  v->rw = 0;
+  return 1;
+}
+static int release_volume(void) {
+  for (int i = 1; i < nvol; i++)
+    if (!unmount_volume(&volumes[i]))
+      return 0;
+  return 1;
+}
+static void identify(struct volume *v) {
+  int root = open(v->dir, O_DIRECTORY | O_PATH | O_CLOEXEC);
+  if (root < 0)
+    return;
+  struct open_how how = {.flags = O_RDONLY | O_NONBLOCK | O_CLOEXEC,
+                         .resolve = RESOLVE_IN_ROOT | RESOLVE_NO_MAGICLINKS |
+                                    RESOLVE_NO_XDEV};
+  const char *paths[] = {"etc/os-release",
+                         "usr/lib/os-release",
+                         "@/etc/os-release",
+                         "@/usr/lib/os-release",
+                         "Windows/System32/config/SYSTEM",
+                         "EFI/BOOT"};
+  for (int i = 0; i < 6; i++) {
+    int fd = syscall(SYS_openat2, root, paths[i], &how, sizeof how);
+    if (fd < 0)
+      continue;
+    if (i >= 4) {
+      if (!v->boot)
+        snprintf(v->label, sizeof v->label, "%s",
+                 i == 4 ? "Windows" : "EFI system volume");
+      close(fd);
+      break;
+    }
+    char buf[4096];
+    int n = read(fd, buf, sizeof buf - 1);
+    close(fd);
+    if (n <= 0)
+      continue;
+    buf[n] = 0;
+    for (char *line = strtok(buf, "\n"); line; line = strtok(NULL, "\n")) {
+      if (strncmp(line, "PRETTY_NAME=", 12))
+        continue;
+      line += 12;
+      line += strspn(line, "\"'");
+      line[strcspn(line, "\"'\r")] = 0;
+      if (*line)
+        snprintf(v->label, sizeof v->label, "%.127s", line);
+      break;
+    }
+    break;
+  }
+  close(root);
+}
+static int mount_volume(int index, int rw) {
+  struct volume *v = &volumes[index];
+  if (*v->dir && rw == v->rw)
+    return 1;
+  const char *fs = v->type, *opts = NULL;
+  if (!strcmp(fs, "ntfs"))
+    fs = "ntfs3";
+  else if (!strcmp(fs, "ext4") || !strcmp(fs, "ext3") || !strcmp(fs, "ext2")) {
+    fs = "ext4";
+    if (!rw)
+      opts = "noload";
+  } else if (!strcmp(fs, "btrfs")) {
+    if (!rw)
+      opts = "nologreplay";
+  } else if (strcmp(fs, "vfat") && strcmp(fs, "exfat") &&
+             strcmp(fs, "iso9660")) {
+    snprintf(note, sizeof note,
+             "%s  |  %s  |  Unsupported or unformatted. Choose a filesystem.",
+             v->node, fs);
+    return 0;
+  }
+  if (rw && v->boot) {
+    strcpy(note, "Boot media is protected.");
+    return 0;
+  }
+  if (rw && !strcmp(fs, "ntfs3")) {
+    int root = open(v->dir, O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+    int file = openat(root, "hiberfil.sys", O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+    unsigned signature = 0;
+    int unsafe = file < 0 ? errno != ENOENT
+                          : read(file, &signature, 4) != 4 || signature;
+    if (file >= 0)
+      close(file);
+    if (root >= 0)
+      close(root);
+    if (unsafe) {
+      strcpy(note, "Possible hibernation. Shut Windows down fully first.");
+      return 0;
+    }
+  }
+  int src = open(v->node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+  unsigned long long seq = 0;
+  if (src < 0 || ioctl(src, BLKGETDISKSEQ, &seq) || seq != v->seq) {
+    if (src >= 0)
+      close(src);
+    strcpy(note, "Device changed. Refresh This PC.");
+    return 0;
+  }
+  if (!unmount_volume(v)) {
+    close(src);
+    return 0;
+  }
+  char next[] = "/run/rebit.XXXXXX";
+  int ok = mkdtemp(next) != NULL;
+  int loop = -1;
+  char path[96];
+  snprintf(path, sizeof path, "/proc/self/fd/%d", src);
+  if (ok && !rw && strcmp(fs, "btrfs") && strcmp(fs, "iso9660")) {
+    int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
+    int id = ioctl(ctl, LOOP_CTL_GET_FREE);
+    if (ctl >= 0)
+      close(ctl);
+    snprintf(path, sizeof path, "/dev/loop%d", id);
+    loop = open(path, O_RDONLY | O_CLOEXEC);
+    struct loop_config config = {
+        .fd = src, .info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR};
+    ok = loop >= 0 && !ioctl(loop, LOOP_CONFIGURE, &config);
+  }
+  if (ok)
+    ok = !mount(path, next, fs,
+                (rw ? 0 : MS_RDONLY) | MS_NOSUID | MS_NODEV | MS_NOEXEC, opts);
+  int err = errno;
+  if (loop >= 0)
+    close(loop);
+  close(src);
+  if (!ok) {
+    rmdir(next);
+    snprintf(note, sizeof note, "Cannot mount %s %s: %s", v->node,
+             rw ? "for writing" : "read-only", strerror(err));
+    return 0;
+  }
+  strcpy(v->dir, next);
+  v->rw = rw;
+  identify(v);
+  return 1;
+}
+static int attach(int index) {
+  return index <= 0 || *volumes[index].dir || mount_volume(index, 0);
 }
 static void clear_entries(void) {
   for (int i = 0; i < count; i++)
@@ -57,17 +239,22 @@ static void clear_entries(void) {
   items = NULL;
   count = 0;
 }
-static void close_browser(void) {
-  release_volume();
+static int close_browser(void) {
+  reset_clip();
+  if (!release_volume())
+    return 0;
   clear_entries();
-  viewing = 0;
+
   pos = end = side_top = top = selected = nvol = 0;
   here = (struct location){.drive = -1};
+  return 1;
 }
 static void scan(void) {
-  close_browser();
+  if (!close_browser())
+    return;
   note[0] = 0;
-  volumes[0] = (struct volume){"ReBit", "Live RAM", "Live system", 0};
+  volumes[0] = (struct volume){
+      .node = "ReBit", .type = "RAM", .label = "Live system", .boot = 1};
   nvol = 1;
   FILE *fp = fopen("/proc/partitions", "r");
   if (!fp)
@@ -79,6 +266,20 @@ static void scan(void) {
         !strncmp(dev, "ram", 3) || !strncmp(dev, "loop", 4) || strchr(dev, '/'))
       continue;
     struct volume v = {0};
+    char sys[128], real[PATH_MAX];
+    snprintf(sys, sizeof sys, "/sys/class/block/%s", dev);
+    if (realpath(sys, real)) {
+      char *last = strrchr(real, '/');
+      if (last)
+        *last = 0;
+      last = strrchr(real, '/');
+      int skip = 0;
+      for (int j = 1; j < nvol; j++)
+        if (volumes[j].boot && last && !strcmp(last + 1, volumes[j].node + 5))
+          skip = 1;
+      if (skip)
+        continue;
+    }
     snprintf(v.node, sizeof v.node, "/dev/%s", dev);
     v.size = blocks * 1024;
     blkid_probe p = blkid_new_probe_from_filename(v.node);
@@ -97,69 +298,23 @@ static void scan(void) {
     }
     if (!*v.type)
       strcpy(v.type, "Unknown");
+    int fd = open(v.node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd >= 0) {
+      ioctl(fd, BLKGETDISKSEQ, &v.seq);
+      close(fd);
+    }
+    if (!strcmp(v.type, "iso9660")) {
+      v.boot = 1;
+      if (!strcmp(v.label, "REBIT"))
+        strcpy(v.label, "ReBit boot media");
+    }
+    if (!strcmp(v.label, "SAMPLEFAT"))
+      strcpy(v.label, "Sample FAT");
+    if (!*v.label)
+      snprintf(v.label, sizeof v.label, "%s volume", v.type);
     volumes[nvol++] = v;
   }
   fclose(fp);
-}
-static int attach(int index) {
-  if (index == active)
-    return 1;
-  if (index <= 0) {
-    release_volume();
-    active = index;
-    return 1;
-  }
-  struct volume *v = &volumes[index];
-  const char *fs = v->type, *opts = NULL;
-  if (!strcmp(fs, "ntfs"))
-    fs = "ntfs3";
-  else if (!strcmp(fs, "ext4") || !strcmp(fs, "ext3") || !strcmp(fs, "ext2")) {
-    fs = "ext4";
-    opts = "noload";
-  } else if (strcmp(fs, "vfat") && strcmp(fs, "exfat") &&
-             strcmp(fs, "iso9660")) {
-    snprintf(note, sizeof note,
-             "%s   %s   |   Select a supported, unlocked volume.", v->node, fs);
-    return 0;
-  }
-  int src = open(v->node, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-  int ctl = open("/dev/loop-control", O_RDWR | O_CLOEXEC);
-  int id = ioctl(ctl, LOOP_CTL_GET_FREE);
-  if (ctl >= 0)
-    close(ctl);
-  char path[64];
-  snprintf(path, sizeof path, "/dev/loop%d", id);
-  int loop = open(path, O_RDONLY | O_CLOEXEC);
-  struct loop_config config = {
-      .fd = src, .info.lo_flags = LO_FLAGS_READ_ONLY | LO_FLAGS_AUTOCLEAR};
-  int ok = src >= 0 && id >= 0 && loop >= 0 &&
-           ioctl(loop, LOOP_CONFIGURE, &config) == 0;
-  // Mount the new drive before detaching the old one, so failures preserve the
-  // view.
-  char next[] = "/run/rebit.XXXXXX";
-  if (ok) {
-    ok = mkdtemp(next) != NULL;
-    if (ok && mount(path, next, fs,
-                    MS_RDONLY | MS_NOSUID | MS_NODEV | MS_NOEXEC, opts) < 0) {
-      int err = errno;
-      rmdir(next);
-      errno = err;
-      ok = 0;
-    }
-  }
-  if (!ok)
-    snprintf(note, sizeof note, "Cannot open %s read-only (%s).", v->node,
-             strerror(errno));
-  if (loop >= 0)
-    close(loop);
-  if (src >= 0)
-    close(src);
-  if (ok) {
-    release_volume();
-    strcpy(mountdir, next);
-    active = index;
-  }
-  return ok;
 }
 static int compare_entry(const void *a, const void *b) {
   const struct entry *l = a, *r = b;
@@ -168,12 +323,17 @@ static int compare_entry(const void *a, const void *b) {
   return strcasecmp(l->name, r->name);
 }
 static int folder_fd(void) {
-  int root =
-      open(here.drive ? mountdir : "/", O_PATH | O_DIRECTORY | O_CLOEXEC);
+  if (here.drive < 0) {
+    errno = ENOENT;
+    return -1;
+  }
+  int root = open(here.drive ? volumes[here.drive].dir : "/",
+                  O_PATH | O_DIRECTORY | O_CLOEXEC);
   if (root < 0)
     return -1;
   struct open_how how = {.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
-                         .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS};
+                         .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
+                                    (here.drive ? RESOLVE_NO_XDEV : 0)};
   int fd = syscall(SYS_openat2, root, *here.path ? here.path : ".", &how,
                    sizeof how);
   close(root);
@@ -199,7 +359,7 @@ static int is_hidden(int dir, const char *name, mode_t mode) {
   return (flags & 2) != 0;
 }
 static void read_dir(void) {
-  viewing = 0;
+
   clear_entries();
   selected = top = 0;
   note[0] = 0;
@@ -273,37 +433,6 @@ static void move_selection(int i) {
     top = 0;
   note[0] = 0;
 }
-// Bounded text preview for ordinary files on the selected volume.
-// Never open live device nodes, pipes, procfs files or symbolic links.
-static void preview_file(const char *name) {
-  if (here.drive <= 0)
-    return;
-  int dir = folder_fd();
-  if (dir < 0)
-    return;
-  struct stat st;
-  int fd = -1;
-  if (!fstatat(dir, name, &st, AT_SYMLINK_NOFOLLOW) && S_ISREG(st.st_mode))
-    fd = openat(dir, name, O_NOFOLLOW | O_NONBLOCK | O_RDONLY | O_CLOEXEC);
-  close(dir);
-  if (fd < 0)
-    return;
-  int n = read(fd, preview, sizeof preview - 1);
-  close(fd);
-  if (n <= 0 || memchr(preview, 0, n))
-    return;
-  preview[n] = 0;
-  lines = 1;
-  skip = 0;
-  for (int i = 0; i < n; i++) {
-    if (preview[i] == '\n') {
-      preview[i] = 0;
-      lines++;
-    } else if ((unsigned char)preview[i] < 32)
-      preview[i] = ' ';
-  }
-  viewing = 1;
-}
 static void open_item(int i) {
   if (i < 0 || i >= total())
     return;
@@ -314,12 +443,7 @@ static void open_item(int i) {
   }
   struct entry *e = &items[i];
   if (!e->folder) {
-    preview_file(e->name);
-    snprintf(note, sizeof note, "%s  |  %lld bytes  |  %s",
-             e->link     ? "Link"
-             : e->secret ? "Hidden file"
-                         : "File",
-             (long long)e->size, e->name);
+    open_editor(e->name);
     return;
   }
   struct location loc = {.drive = here.drive};
@@ -331,11 +455,9 @@ static void open_item(int i) {
   navigate(loc, -1);
 }
 static void file_action(int id) {
-  if (viewing) {
-    viewing = 0;
-    note[0] = 0;
-    if (id == BACK || id == UP)
-      return;
+  if (id >= ACCESS && id < SIDE) {
+    do_command(id);
+    return;
   }
   if (id >= ROW)
     open_item(top + id - ROW);
@@ -372,6 +494,8 @@ static int file_hit(void) {
   if (y < 85) {
     if (x >= 10 && x < 138)
       return BACK + (x - 10) / 32;
+    if (x >= ww - 220 && x < ww - 112 && here.drive > 0)
+      return ACCESS;
     if (x >= ww - 112)
       return SHOW;
   } else if (x < s) {
@@ -380,24 +504,14 @@ static int file_hit(void) {
     int i = (y - 121) / 37;
     if (i < side_rows() && i + side_top < nvol)
       return SIDE + i;
-  } else if (viewing)
-    return BACK;
-  else if (y >= 116) {
+  } else if (y >= 116) {
     int i = (y - 116) / 29;
     if (i < visible() && i + top < total())
       return ROW + i;
   }
   return -1;
 }
-static void scroll_preview(int delta) {
-  int rows = (wh - 155) / 21;
-  skip = clamp(skip + delta, 0, lines > rows ? lines - rows : 0);
-}
 static void file_scroll(int delta) {
-  if (viewing && mx >= wx + sidebar()) {
-    scroll_preview(delta);
-    return;
-  }
   if (mx < wx + sidebar())
     side_top =
         clamp(side_top + delta, 0, nvol > side_rows() ? nvol - side_rows() : 0);
@@ -408,18 +522,25 @@ static int matches(const char *buf, int n, const char *seq) {
   return n == (int)strlen(seq) && !memcmp(buf, seq, n);
 }
 static void file_key(char *buf, int n) {
-  if (viewing) {
-    if (matches(buf, n, "\033[A"))
-      scroll_preview(-1);
-    else if (matches(buf, n, "\033[B"))
-      scroll_preview(1);
-    else if (matches(buf, n, "\033[5~"))
-      scroll_preview(-visible());
-    else if (matches(buf, n, "\033[6~"))
-      scroll_preview(visible());
-    else
-      file_action(BACK);
+  if (matches(buf, n, "\033[3~")) {
+    do_command(DELETE_ITEM);
     return;
+  }
+  if (matches(buf, n, "\033[[B") || matches(buf, n, "\033[12~")) {
+    do_command(RENAME_ITEM);
+    return;
+  }
+  if (n == 1) {
+    int cmd = *buf == 3    ? COPY_ITEM
+              : *buf == 24 ? CUT_ITEM
+              : *buf == 22 ? PASTE_ITEM
+              : *buf == 14 ? NEW_FOLDER
+              : *buf == 23 ? ACCESS
+                           : 0;
+    if (cmd) {
+      do_command(cmd);
+      return;
+    }
   }
   if (matches(buf, n, "\033[A"))
     move_selection(selected - 1);
@@ -502,27 +623,40 @@ static void file_draw(void) {
   for (int i = 0; i < 4; i++) {
     int x = wx + 10 + i * 32;
     roundbox(x, wy + 49, 29, 28, 5, h == BACK + i ? 0x36566c : 0x203147);
-    unsigned c = (!i && !pos && !viewing) || (i == 1 && pos == end) ||
-                         (i == 2 && here.drive < 0)
-                     ? 0x63758a
-                     : ink;
+    unsigned c =
+        (!i && !pos) || (i == 1 && pos == end) || (i == 2 && here.drive < 0)
+            ? 0x63758a
+            : ink;
     if (i == 3) {
       glyph(x + 6, wy + 51, 0x21bb, c, 0);
     } else
       text(x + 14, wy + 51, tools[i], 14, c, 1);
   }
-  roundbox(wx + 144, wy + 49, ww - 262, 28, 6, bg);
+  int pathwidth = ww - (here.drive > 0 ? 369 : 262);
+  roundbox(wx + 144, wy + 49, pathwidth, 28, 6, bg);
+  if (here.drive > 0) {
+    int locked = volumes[here.drive].boot;
+    roundbox(right - 216, wy + 49, 101, 28, 6,
+             h == ACCESS  ? 0x36566c
+             : writable() ? 0x584428
+                          : 0x203147);
+    text(right - 166, wy + 51,
+         locked       ? "Protected"
+         : writable() ? "Writing on"
+                      : "Allow writes",
+         13, writable() ? 0xffcb73 : ink, 1);
+  }
   if (here.drive < 0)
     strcpy(buf, "This PC");
   else
-    snprintf(buf, sizeof buf, "%s / %s", volumes[here.drive].node, here.path);
+    snprintf(buf, sizeof buf, "%s / %s", volumes[here.drive].label, here.path);
   const char *tail = buf;
-  if (strlen(buf) > (size_t)((ww - 290) / 9)) {
+  if (strlen(buf) > (size_t)((pathwidth - 20) / 9)) {
     const char *leaf = strrchr(buf, '/');
-    if (leaf)
+    if (leaf && leaf[1])
       tail = leaf;
   }
-  fit(wx + 155, wy + 51, ww - 281, tail, ink, 14);
+  fit(wx + 155, wy + 51, pathwidth - 18, tail, ink, 14);
   roundbox(right - 109, wy + 49, 99, 28, 6, h == SHOW ? 0x37506a : 0x203147);
   text(right - 60, wy + 51, show_hidden ? "Hidden on" : "Hidden off", 14,
        show_hidden ? mint : dim, 1);
@@ -544,19 +678,6 @@ static void file_draw(void) {
     fit(wx + 39, y + 12, sidebar() - 52, buf, dim, 11);
   }
   box(left, wy + 85, right - left, 31, 0x101b28);
-  if (viewing) {
-    fit(left + 14, wy + 89, right - left - 22, items[selected].name, mint, 14);
-    char *p = preview;
-    for (int i = 0; i < skip; i++)
-      p += strlen(p) + 1;
-    for (int i = 0; i < (wh - 155) / 21 && i + skip < lines; i++) {
-      fit(left + 14, wy + 121 + 21 * i, right - left - 22, p, ink, 14);
-      p += strlen(p) + 1;
-    }
-    fit(wx + 14, bottom - 30, ww - 28,
-        "Text preview   /   First 8 KiB   /   Click to return", dim, 13);
-    return;
-  }
   text(left + 12, wy + 89, "Name", 13, dim, 0);
   if (wide)
     text(right - 286, wy + 89, here.drive < 0 ? "Device" : "Modified (UTC)", 13,
@@ -623,9 +744,12 @@ static void file_draw(void) {
              2, dim);
   }
   box(wx + 2, bottom - 30, ww - 4, 26, panel);
-  snprintf(buf, sizeof buf, "%d items    /    Read only    /    %s", total(),
-           here.drive < 0 ? "Select a drive to browse"
-                          : "Ctrl+H toggles hidden files");
+  snprintf(buf, sizeof buf, "%d items    /    %s    /    %s%s", total(),
+           writable() ? "Read & write" : "Read only",
+           *clipname        ? (cutting ? "Move: " : "Copy: ")
+           : here.drive < 0 ? "Select a volume"
+                            : "Right-click for actions",
+           clipname);
   fit(wx + 14, bottom - 29, ww - 34, *note ? note : buf, *note ? 0xffcb73 : dim,
       13);
 }

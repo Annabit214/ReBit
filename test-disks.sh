@@ -7,19 +7,23 @@ work=$(mktemp -d "$PWD/dist/fixtures.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 cd "$work"
 mkdir -p root/Documents root/.config root/Pictures
-echo 'ReBit hidden file test' > root/.hidden
-echo 'ReBit file preview works.' > root/Documents/Readme.txt
-for n in $(seq 1 70); do touch "root/Documents/File-$n.txt"; done
+echo 'Hidden settings on a disposable Linux test volume.' > root/.hidden
+printf 'VM sample disk, not your installed OS.\nTry copying this file to Sample FAT.\n' > root/Documents/Readme.txt
+echo 'Remember to verify backups before making changes.' > root/Notes.txt
 truncate -s 32M linux.img
-mkfs.ext4 -q -L Linux -d root linux.img
+mkfs.ext4 -q -L 'Sample Linux' -d root linux.img
 truncate -s 32M fat.img
-mkfs.fat -n BACKUP fat.img
+mkfs.fat -n SAMPLEFAT fat.img
 mcopy -i fat.img root/.hidden ::SECRET.TXT
 mattrib -i fat.img +h ::SECRET.TXT
-mcopy -i fat.img root/Documents/Readme.txt ::README.TXT
+echo 'This is a FAT test volume for transfers.' > About.txt
+mcopy -i fat.img About.txt ::ABOUT.TXT
 truncate -s 64M windows.img
-mkfs.ntfs -QF -L Windows windows.img
-ntfscp -f windows.img root/Documents/Readme.txt /desktop.ini
+mkfs.ntfs -QF -L 'Sample NTFS' windows.img
+printf '[.ShellClassInfo]\r\nInfoTip=ReBit Windows attribute test\r\n' > desktop.ini
+ntfscp -f windows.img desktop.ini /desktop.ini
+echo 'This NTFS test disk contains no Windows installation.' > Sample.txt
+ntfscp -f windows.img Sample.txt /Sample.txt
 # Mark desktop.ini as a Windows hidden system file in the disposable image.
 cc -x c - -o set-attributes -lntfs-3g <<'C'
 #include <stdio.h>
