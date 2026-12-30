@@ -28,6 +28,12 @@ enum {
   EDIT_SAVE,
   EDIT_BACK,
   EDIT_NEW,
+  EDIT_AS,
+  EDIT_PLACE,
+  PICK_HERE,
+  PICK_CANCEL,
+  SAVE_NAME,
+  RESET_DOC,
   SIDE = 100,
   ROW = 1000
 };
@@ -53,9 +59,9 @@ static void open_editor(const char *name);
 static void do_command(int id);
 static void file_overlay(void);
 static void fit(int, int, int, const char *, unsigned, int);
-static int prompt, menu;
+static int prompt, menu, picking;
 enum {
-  OPEN_ITEM = 50,
+  OPEN_ITEM = 60,
   COPY_ITEM,
   CUT_ITEM,
   PASTE_ITEM,
@@ -308,8 +314,7 @@ static void scan(void) {
       if (!strcmp(v.label, "REBIT"))
         strcpy(v.label, "ReBit boot media");
     }
-    if (!strcmp(v.label, "SAMPLEFAT"))
-      strcpy(v.label, "Sample FAT");
+
     if (!*v.label)
       snprintf(v.label, sizeof v.label, "%s volume", v.type);
     volumes[nvol++] = v;
@@ -322,23 +327,24 @@ static int compare_entry(const void *a, const void *b) {
     return r->folder - l->folder;
   return strcasecmp(l->name, r->name);
 }
-static int folder_fd(void) {
-  if (here.drive < 0) {
+static int location_fd(struct location loc) {
+  if (loc.drive < 0) {
     errno = ENOENT;
     return -1;
   }
-  int root = open(here.drive ? volumes[here.drive].dir : "/",
+  int root = open(loc.drive ? volumes[loc.drive].dir : "/",
                   O_PATH | O_DIRECTORY | O_CLOEXEC);
   if (root < 0)
     return -1;
   struct open_how how = {.flags = O_RDONLY | O_DIRECTORY | O_CLOEXEC,
                          .resolve = RESOLVE_BENEATH | RESOLVE_NO_SYMLINKS |
-                                    (here.drive ? RESOLVE_NO_XDEV : 0)};
-  int fd = syscall(SYS_openat2, root, *here.path ? here.path : ".", &how,
-                   sizeof how);
+                                    (loc.drive ? RESOLVE_NO_XDEV : 0)};
+  int fd =
+      syscall(SYS_openat2, root, *loc.path ? loc.path : ".", &how, sizeof how);
   close(root);
   return fd;
 }
+static int folder_fd(void) { return location_fd(here); }
 static int is_hidden(int dir, const char *name, mode_t mode) {
   if (name[0] == '.')
     return 1;
@@ -443,7 +449,10 @@ static void open_item(int i) {
   }
   struct entry *e = &items[i];
   if (!e->folder) {
-    open_editor(e->name);
+    if (picking)
+      strcpy(note, "Choose a folder, then Save here.");
+    else
+      open_editor(e->name);
     return;
   }
   struct location loc = {.drive = here.drive};
@@ -491,6 +500,13 @@ static void file_action(int id) {
 }
 static int file_hit(void) {
   int x = mx - wx, y = my - wy, s = sidebar();
+  if (picking && y >= wh - 34) {
+    if (x >= ww - 121)
+      return PICK_HERE;
+    if (x >= ww - 209)
+      return PICK_CANCEL;
+    return -1;
+  }
   if (y < 85) {
     if (x >= 10 && x < 138)
       return BACK + (x - 10) / 32;
@@ -744,6 +760,18 @@ static void file_draw(void) {
              2, dim);
   }
   box(wx + 2, bottom - 30, ww - 4, 26, panel);
+  if (picking) {
+    fit(wx + 12, bottom - 29, ww - 228,
+        *note        ? note
+        : writable() ? "Save As  /  Choose folder"
+                     : "Save As  /  Enable writes first",
+        ink, 13);
+    text(right - 165, bottom - 29, "Cancel", 14, ink, 1);
+    roundbox(right - 120, bottom - 31, 110, 27, 5,
+             writable() ? mint : 0x384860);
+    text(right - 65, bottom - 29, "Save here", 14, writable() ? bg : dim, 1);
+    return;
+  }
   snprintf(buf, sizeof buf, "%d items    /    %s    /    %s%s", total(),
            writable() ? "Read & write" : "Read only",
            *clipname        ? (cutting ? "Move: " : "Copy: ")

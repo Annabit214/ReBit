@@ -28,7 +28,7 @@ enum {
   ch = 22
 };
 static FT_Face face, mono, ui;
-static int wx, wy, ww, wh, mx, my, maximized, hidden, modal, focus = -1;
+static int mx, my, hidden = 1, modal, focus = -1;
 static int master = -1, mouse = -1, running = 1, dragging, dx, dy, down = -1;
 static pid_t child;
 static struct termios old;
@@ -81,6 +81,87 @@ static unsigned rgb(VTermColor c) {
 }
 
 #include "scroll.h"
+enum {
+  TERM,
+  DISK,
+  FILES,
+  BOOT,
+  DRIVERS,
+  BIOS,
+  MOD,
+  EDITOR,
+  RESTART,
+  OFF,
+  CONSOLE,
+  MIN,
+  MAX,
+  CLOSE,
+  TITLE,
+  OK,
+  CANCEL,
+  TASK
+};
+static const char *names[] = {"Terminal",    "Disk Management", "File System",
+                              "Boot Config", "Drivers",         "BIOS",
+                              "BIOS Mod",    "Text Editor",     "Reboot",
+                              "Shut down",   "Text console"};
+static const char *details[] = {
+    "",
+    "",
+    "Browse files, including hidden system files.",
+    "Inspect and configure boot partitions.",
+    "Find and download drivers for offline systems.",
+    "View supported firmware settings.",
+    "Advanced firmware tools.",
+    "",
+    "Restart the PC now?",
+    "Shut down the PC now?",
+    "Leave the desktop and return to the text console?"};
+static const unsigned accents[] = {0x55e6bf, 0x82c5ff, 0xffcb73, 0xc2abff,
+                                   0x70dcf1, 0xf39dc0, 0xff9779, 0x94dda8};
+// Visible windows are ordered back to front. Each app owns its geometry.
+struct window {
+  int x, y, w, h, normal_x, normal_y, full, opened;
+};
+static struct window windows[EDITOR + 1];
+static const int apps[] = {TERM, FILES, EDITOR, DISK};
+static int stack[4], depth;
+#define wx windows[drives].x
+#define wy windows[drives].y
+#define ww windows[drives].w
+#define wh windows[drives].h
+#define savedX windows[drives].normal_x
+#define savedY windows[drives].normal_y
+#define maximized windows[drives].full
+static void hide_app(int app, int closed) {
+  for (int i = 0; i < depth; i++)
+    if (stack[i] == app) {
+      depth--;
+      memmove(stack + i, stack + i + 1, (depth - i) * sizeof *stack);
+      break;
+    }
+  if (closed)
+    windows[app].opened = 0;
+  hidden = depth == 0;
+  drives = hidden ? TERM : stack[depth - 1];
+}
+static void raise_app(int app) {
+  hide_app(app, 0);
+  windows[app].opened = 1;
+  stack[depth++] = drives = app;
+  hidden = 0;
+  focus = -1;
+}
+static int window_at(void) {
+  for (int i = depth - 1; i >= 0; i--) {
+    struct window *w = &windows[stack[i]];
+    if (mx >= w->x && my >= w->y && mx < w->x + w->w && my < w->y + w->h)
+      return stack[i];
+  }
+  return -1;
+}
+static int task_width(void) { return clamp((width - 350) / 4, 70, 112); }
+
 static void shell(void) {
   VTermPos cursor;
   vterm_state_get_cursorpos(vterm_obtain_state(term), &cursor);
@@ -130,45 +211,6 @@ static void disks(void) {
   fclose(f);
 }
 
-enum {
-  TERM,
-  DISK,
-  FILES,
-  BOOT,
-  DRIVERS,
-  BIOS,
-  MOD,
-  EDITOR,
-  RESTART,
-  OFF,
-  CONSOLE,
-  MIN,
-  MAX,
-  CLOSE,
-  TITLE,
-  OK,
-  CANCEL,
-  TASK
-};
-static const char *names[] = {"Terminal",    "Disk Management", "File System",
-                              "Boot Config", "Drivers",         "BIOS",
-                              "BIOS Mod",    "Text Editor",     "Reboot",
-                              "Shut down",   "Text console"};
-static const char *details[] = {
-    "",
-    "",
-    "Browse files, including hidden system files.",
-    "Inspect and configure boot partitions.",
-    "Find and download drivers for offline systems.",
-    "View supported firmware settings.",
-    "Advanced firmware tools.",
-    "",
-    "Restart the PC now?",
-    "Shut down the PC now?",
-    "Leave the desktop and return to the text console?"};
-static const unsigned accents[] = {0x55e6bf, 0x82c5ff, 0xffcb73, 0xc2abff,
-                                   0x70dcf1, 0xf39dc0, 0xff9779, 0x94dda8};
-static int savedX, savedY;
 static void text(int x, int y, const char *s, int size, unsigned color,
                  int center) {
   face = ui;
@@ -313,11 +355,14 @@ static int hit(void) {
       return RESTART;
     if (mx < 110)
       return CONSOLE;
-    if (mx < 248)
-      return TASK;
+    if (mx >= 112 && mx < 112 + 4 * task_width())
+      return TASK + (mx - 112) / task_width();
     return -1;
   }
-  if (!hidden && inside(wx, wy, ww, wh)) {
+  int app = window_at();
+  if (app >= 0 && app != drives)
+    return -1;
+  if (app >= 0) {
     if (my >= wy + 42)
       return drives == EDITOR  ? editor_hit()
              : drives == FILES ? file_hit()
@@ -356,30 +401,31 @@ static void draw(void) {
   int bar = height - 52;
   box(0, bar, width, 52, 0x0c1523);
   button(CONSOLE, 8, bar + 8, 99, "Console", dim);
-  button(TASK, 116, bar + 8, 130,
-         drives == EDITOR  ? "Text Editor"
-         : drives == FILES ? "Files"
-         : drives          ? "Drives"
-                           : ">_  Terminal",
-         mint);
-  if (!hidden)
-    box(135, bar + 48, 92, 3, mint);
-  if (width >= 860) {
-    int left = width / 2 - 87;
-    for (int i = 0; i < 3; i++)
-      box(left + i * 6, bar + 29 - 5 * i, 4, 7 + i * 5, mint);
-    text(left + 25, bar + 14, "ReBit", 16, ink, 0);
-    text(left + 80, bar + 14, "LIVE", 12, mint, 0);
+  const char *titles[] = {"Terminal", "Files", "Editor", "Disks"};
+  int tw = task_width();
+  for (int i = 0; i < 4; i++) {
+    int app = apps[i], x = 112 + i * tw;
+    int active = !hidden && drives == app;
+    button(TASK + i, x, bar + 8, tw - 4, titles[i], active ? mint : ink);
+    if (windows[app].opened)
+      box(x + 10, bar + 47, tw - 24, 3, active ? mint : 0x52718e);
   }
-  char clockbuf[32];
-  time_t now = time(NULL);
-  strftime(clockbuf, sizeof clockbuf, "%H:%M UTC", gmtime(&now));
-  text(width - 293, bar + 14, clockbuf, 14, dim, 1);
+  if (width >= 940) {
+    char clockbuf[32];
+    time_t now = time(NULL);
+    strftime(clockbuf, sizeof clockbuf, "%H:%M UTC", gmtime(&now));
+    text(width - 293, bar + 14, clockbuf, 14, dim, 1);
+  }
+  if (width >= 1110)
+    text((width + 220) / 2, bar + 14, "ReBit   LIVE", 15, mint, 1);
   button(RESTART, width - 228, bar + 8, 103, "Reboot", ink);
   button(OFF, width - 116, bar + 8, 108, "Shut down", 0xffad9c);
-  if (!hidden) {
+  int active = drives;
+  for (int layer = 0; layer < depth; layer++) {
+    drives = stack[layer];
     roundbox(wx - 3, wy + 3, ww + 6, wh + 3, 14, 0x0a1928);
-    roundbox(wx - 1, wy - 1, ww + 2, wh + 2, 12, 0x486178);
+    roundbox(wx - 1, wy - 1, ww + 2, wh + 2, 12,
+             drives == active ? 0x67a7a6 : 0x35475a);
     roundbox(wx, wy, ww, wh, 11, bg);
     roundbox(wx, wy, ww, 42, 11, panel);
     box(wx, wy + 26, ww, 16, panel);
@@ -399,7 +445,7 @@ static void draw(void) {
          15, ink, 0);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
-      if (hit() == MIN + i)
+      if (drives == active && hit() == MIN + i)
         roundbox(x - 16, y - 15, 32, 31, 6, i == 2 ? 0xb4474b : 0x365069);
       if (!i)
         box(x - 6, y + 4, 12, 2, ink);
@@ -421,6 +467,7 @@ static void draw(void) {
     else if (term)
       shell();
   }
+  drives = active;
   if (menu || prompt)
     file_overlay();
   if (modal) {
@@ -444,6 +491,8 @@ static void geometry(void) {
   wh = maximized ? height - 58 : clamp(height * 59 / 100, 290, 580);
   wx = maximized ? 2 : savedX;
   wy = maximized ? 2 : savedY;
+  if (drives != TERM)
+    return;
   cols = (ww - 32) / cw;
   rows = (wh - 68) / ch;
   if (term) {
@@ -462,8 +511,7 @@ static void stop_shell(void) {
   vterm_free(term);
   clear_lines(NULL);
   term = NULL;
-  if (!drives)
-    hidden = 1;
+  hide_app(TERM, 1);
 }
 static void start_shell(void) {
   if (term)
@@ -472,13 +520,13 @@ static void start_shell(void) {
   child = forkpty(&master, NULL, &old, &sz);
   if (child < 0) {
     master = -1;
-    hidden = 1;
+    hide_app(TERM, 1);
     return;
   }
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.4\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.5\033[0m     Live maintenance shell\n\n"
            "  fdisk -l      List disks and partitions\n"
            "  free -m       Show memory usage\n"
            "  mount         List mounted filesystems\n\n"
@@ -497,71 +545,59 @@ static void start_shell(void) {
 }
 static void action(int id) {
   focus = -1;
-  if (drives == EDITOR && id != EDITOR && id != MIN && id != MAX &&
-      id != TASK && id != TITLE && id < BACK) {
-    if (doc.dirty) {
-      ask(DISCARD_EDIT, doc.name);
-      hidden = 0;
-      return;
-    }
-    leave_editor();
-    if (id == CLOSE)
-      return;
+  if (id >= TASK && id < TASK + 4) {
+    int app = apps[id - TASK];
+    id = (!hidden && drives == app) ? MIN : app;
   }
   switch (id) {
   case EDITOR:
-    hidden = 0;
-    if (doc.data) {
-      drives = EDITOR;
+    if (!doc.data && !new_document())
       break;
-    }
-    if (!nvol)
-      scan();
-    drives = FILES;
-    strcpy(note, "Text Editor   /   Select a file, or right-click to create a "
-                 "text file.");
+    raise_app(EDITOR);
     break;
   case FILES:
     if (!nvol)
       scan();
-    drives = FILES;
-    hidden = 0;
+    raise_app(FILES);
     break;
   case TERM:
-    drives = 0;
-    hidden = 0;
+    raise_app(TERM);
     start_shell();
     break;
   case DISK:
-    drives = 1;
-    hidden = 0;
-    break;
-  case TASK:
-    if (!hidden)
-      hidden = 1;
-    else
-      action(drives);
+    raise_app(DISK);
     break;
   case MIN:
-    hidden = 1;
+    hide_app(drives, 0);
     break;
   case MAX:
     maximized = !maximized;
     geometry();
     break;
   case CLOSE:
-    if (drives == FILES && !close_browser())
-      return;
-    if (drives) {
-      drives = 0;
-      hidden = !term;
-    } else
+    if (drives == EDITOR)
+      edit_action(EDIT_BACK);
+    else if (drives == TERM)
       stop_shell();
+    else {
+      if (drives == FILES) {
+        if (!close_browser())
+          return;
+        picking = 0;
+      }
+      hide_app(drives, 1);
+    }
     break;
   case CANCEL:
     modal = 0;
     break;
   case OK:
+    if (modal >= RESTART && doc.dirty) {
+      modal = 0;
+      raise_app(EDITOR);
+      strcpy(doc.message, "Save or close the document before leaving");
+      return;
+    }
     if (modal == CONSOLE)
       running = 0;
     if (modal == RESTART || modal == OFF) {
@@ -585,10 +621,7 @@ static void key(char *buf, int n) {
     overlay_key(buf, n);
     return;
   }
-  if (!modal && !hidden && drives == EDITOR) {
-    edit_key(buf, n);
-    return;
-  }
+
   if (modal) {
     if (c == 27)
       action(CANCEL);
@@ -601,8 +634,26 @@ static void key(char *buf, int n) {
   else if (n == 1 && c == 20)
     action(TERM);
   else if (n == 1 && c == 0) {
+    depth = 0;
     hidden = 1;
+    drives = TERM;
     focus = 0;
+  } else if (!hidden && drives == EDITOR) {
+    // A slow framebuffer can queue text and a shortcut in the same read.
+    for (int i = 0; i < n && drives == EDITOR && !prompt;) {
+      int start = i++;
+      if (buf[start] == 27 && i < n && buf[i] == '[') {
+        i++;
+        while (i < n && buf[i] >= '0' && buf[i] <= '9')
+          i++;
+        if (i < n)
+          i++;
+      } else if ((unsigned char)buf[start] >= 32 && buf[start] != 127) {
+        while (i < n && (unsigned char)buf[i] >= 32 && buf[i] != 127)
+          i++;
+      }
+      edit_key(buf + start, i - start);
+    }
   } else if (n == 1 && c == 5 && (!term || drives || hidden))
     action(FILES);
   else if (!hidden && drives == FILES && focus < 0)
@@ -668,6 +719,14 @@ static int pointer(void) {
       savedX = wx = clamp(mx - dx, 0, width - ww);
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
+    }
+    if (!pressed && !modal && !menu && !prompt &&
+        (left || ((b[0] & 2) && !right))) {
+      int target = window_at();
+      if (target >= 0 && target != drives) {
+        raise_app(target);
+        redraw = 1;
+      }
     }
     if ((b[0] & 2) && !right && !pressed) {
       menu = 0;
@@ -743,10 +802,14 @@ int main(void) {
   landscape();
   mx = width / 2;
   my = height / 2;
-  geometry();
-  savedX = (width - ww + 150) / 2;
-  savedY = (height - 52 - wh) / 2;
-  geometry();
+  for (int i = 0; i < 4; i++) {
+    drives = apps[i];
+    geometry();
+    savedX = clamp((width - ww + 90) / 2 + i * 30, 0, width - ww - 2);
+    savedY = clamp((height - 52 - wh) / 2 + (i - 1) * 46, 2, height - 56 - wh);
+    geometry();
+  }
+  drives = TERM;
   mouse = connect_mouse();
   raw = old;
   cfmakeraw(&raw);
@@ -784,7 +847,7 @@ int main(void) {
         while ((len = vterm_output_read(term, buf, sizeof buf)) > 0)
           if (write(master, buf, len) < 0)
             break;
-        if (!hidden && !drives)
+        if (windows[TERM].opened)
           redraw = 1;
       }
     }

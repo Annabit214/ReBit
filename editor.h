@@ -5,14 +5,46 @@ static struct {
   char *data, name[NAME_MAX + 1], message[160];
   int length, cursor, first, column, binary, dirty;
   struct stat st;
+  struct location origin;
+  unsigned long long seq;
+  char node[80];
 } doc;
+static void bind_document(const char *name) {
+  doc.origin = here;
+  doc.seq = volumes[here.drive].seq;
+  strcpy(doc.node, volumes[here.drive].node);
+  strcpy(doc.name, name);
+}
+static int original_writable(void) {
+  int i = doc.origin.drive;
+  return i > 0 && i < nvol && volumes[i].rw && volumes[i].seq == doc.seq &&
+         !strcmp(volumes[i].node, doc.node) && doc.st.st_nlink == 1;
+}
+static int new_document(void) {
+  char *data = calloc(TEXT_LIMIT + 1, 1);
+  if (!data) {
+    strcpy(doc.message, "Not enough memory");
+    return 0;
+  }
+  free(doc.data);
+  memset(&doc, 0, sizeof doc);
+  doc.data = data;
+  strcpy(doc.name, "Untitled.txt");
+  picking = 0;
+  return 1;
+}
 static void leave_editor(void) {
   free(doc.data);
   memset(&doc, 0, sizeof doc);
-  drives = FILES;
-  hidden = 0;
+  picking = 0;
+  hide_app(EDITOR, 1);
 }
 static void open_editor(const char *name) {
+  if (doc.dirty) {
+    raise_app(EDITOR);
+    strcpy(doc.message, "Save or close before opening another file");
+    return;
+  }
   if (here.drive <= 0) {
     strcpy(note, "Open a file on a mounted volume to edit it.");
     return;
@@ -51,31 +83,96 @@ static void open_editor(const char *name) {
   }
   close(f);
   data[n] = 0;
+  free(doc.data);
+  memset(&doc, 0, sizeof doc);
   doc.data = data;
   doc.length = n;
   doc.st = st;
-  strcpy(doc.name, name);
+  bind_document(name);
   doc.binary = memchr(data, 0, n) != NULL || st.st_size > TEXT_LIMIT ||
                mbstowcs(NULL, data, 0) == (size_t)-1;
-  drives = EDITOR;
+  raise_app(EDITOR);
 }
-static int editable(void) {
-  return writable() && !doc.binary && doc.st.st_nlink == 1;
+static int editable(void) { return !doc.binary; }
+static void choose_destination(void) {
+  if (doc.binary)
+    return;
+  if (!nvol)
+    scan();
+  picking = 1;
+  note[0] = 0;
+  raise_app(FILES);
+}
+static void save_as(void) {
+  if (!picking || !writable() || !valid_name(input) || !editable()) {
+    strcpy(reason, "Choose a valid name on a writable drive.");
+    return;
+  }
+  int dir = folder_fd();
+  char tmp[64];
+  int fd = dir < 0 ? -1 : temporary(dir, tmp);
+  int err = fd < 0 ? errno : 0;
+  struct stat st;
+  if (fd >= 0) {
+    if (all_bytes(fd, doc.data, doc.length) || fsync(fd))
+      err = errno;
+    if (close(fd) && !err)
+      err = errno;
+    if (!err && no_replace(dir, tmp, dir, input))
+      err = errno;
+    if (err)
+      unlinkat(dir, tmp, 0);
+    else if (fstatat(dir, input, &st, AT_SYMLINK_NOFOLLOW) || fsync(dir) ||
+             syncfs(dir))
+      err = errno;
+  }
+  if (dir >= 0)
+    close(dir);
+  if (err) {
+    snprintf(reason, sizeof reason, "Save failed: %s", strerror(err));
+    return;
+  }
+  doc.st = st;
+  bind_document(input);
+  doc.dirty = picking = prompt = 0;
+  strcpy(doc.message, "Saved");
+  read_dir();
+  raise_app(EDITOR);
 }
 static void save_text(void) {
-  if (!editable() || !doc.dirty)
+  if (!editable())
     return;
-  int dir = folder_fd();
+  if (!doc.origin.drive) {
+    choose_destination();
+    return;
+  }
+  if (!original_writable()) {
+    strcpy(doc.message, "Enable writes on original drive or use Save As");
+    return;
+  }
+  if (!doc.dirty)
+    return;
+  int dir = location_fd(doc.origin);
   if (dir < 0) {
     strcpy(doc.message, "Folder unavailable");
     return;
   }
+  // Read-only loop mounts and writable mounts have different st_dev values.
+  // The node and disk sequence were verified above. Keep the original inode,
+  // size and timestamps for conflict detection on the current mount.
+  struct stat expected = doc.st, parent;
+  if (fstat(dir, &parent)) {
+    close(dir);
+    strcpy(doc.message, "Folder unavailable");
+    return;
+  }
+  expected.st_dev = parent.st_dev;
   char tmp[64];
   int f = temporary(dir, tmp), err = 0;
   if (f < 0)
     err = errno;
   else {
-    const char *type = volumes[here.drive].type;
+    const char *type = volumes[doc.origin.drive].type;
     int unixmode = !strncmp(type, "ext", 3) || !strcmp(type, "btrfs");
     if (all_bytes(f, doc.data, doc.length) ||
         (unixmode && (fchown(f, doc.st.st_uid, doc.st.st_gid) ||
@@ -102,7 +199,7 @@ static void save_text(void) {
       err = errno;
     if (close(f) && !err)
       err = errno;
-    if (!err && (!unchanged(dir, doc.name, &doc.st) ||
+    if (!err && (!unchanged(dir, doc.name, &expected) ||
                  renameat(dir, tmp, dir, doc.name)))
       err = errno;
     if (err)
@@ -112,7 +209,9 @@ static void save_text(void) {
       err = errno;
   }
   close(dir);
-  if (err)
+  if (err == ESTALE)
+    strcpy(doc.message, "Original changed. Use Save As.");
+  else if (err)
     snprintf(doc.message, sizeof doc.message, "Save error: %s", strerror(err));
   else {
     doc.dirty = 0;
@@ -120,7 +219,28 @@ static void save_text(void) {
     read_dir();
   }
 }
+static void place_cursor(void);
 static void edit_action(int id) {
+  if (id == EDIT_PLACE)
+    place_cursor();
+  if (id == EDIT_AS)
+    choose_destination();
+  if (id == PICK_CANCEL) {
+    picking = 0;
+    raise_app(EDITOR);
+  }
+  if (id == PICK_HERE) {
+    if (writable())
+      ask(SAVE_NAME, doc.name);
+    else
+      strcpy(note, "Select a drive and allow writes.");
+  }
+  if (id == EDIT_NEW) {
+    if (doc.dirty)
+      ask(RESET_DOC, doc.name);
+    else
+      new_document();
+  }
   if (id == EDIT_SAVE)
     save_text();
   if (id == EDIT_BACK) {
@@ -181,6 +301,10 @@ static void editor_scroll(int d) {
 static void edit_key(char *buf, int n) {
   if (n == 1 && *buf == 27) {
     edit_action(EDIT_BACK);
+    return;
+  }
+  if (n == 1 && *buf == 14) {
+    edit_action(EDIT_NEW);
     return;
   }
   if (n == 1 && *buf == 19) {
@@ -256,20 +380,44 @@ static void edit_key(char *buf, int n) {
     col++;
   doc.column = clamp(doc.column, col - (ww - 80) / 10, col);
 }
+static void place_cursor(void) {
+  if (!editable())
+    return;
+  int p = doc.first;
+  for (int row = (my - wy - 91) / 21; row > 0; row--) {
+    p = line_end(p);
+    if (p == doc.length)
+      break;
+    p++;
+  }
+  int end = line_end(p);
+  for (int col = doc.column + clamp((mx - wx - 60) / 10, 0, ww);
+       col > 0 && p < end; col--)
+    p = next_char(p);
+  if (p && doc.data[p] == '\n' && doc.data[p - 1] == '\r')
+    p--;
+  doc.cursor = p;
+}
 static int editor_hit(void) {
-  if (inside(wx + 10, wy + 48, 95, 31))
-    return EDIT_BACK;
-  if (inside(wx + ww - 104, wy + 48, 94, 31))
+  if (inside(wx + 10, wy + 48, 70, 31))
+    return EDIT_NEW;
+  if (inside(wx + ww - 188, wy + 48, 76, 31))
     return EDIT_SAVE;
+  if (inside(wx + ww - 104, wy + 48, 94, 31))
+    return EDIT_AS;
+  if (inside(wx + 5, wy + 91, ww - 10, editor_rows() * 21))
+    return EDIT_PLACE;
   return -1;
 }
 static void editor_draw(void) {
   int y = wy + 48;
-  roundbox(wx + 10, y, 95, 31, 6, 0x253951);
-  text(wx + 57, y + 3, "<  Files", 14, ink, 1);
-  fit(wx + 119, y + 4, ww - 235, doc.name, ink, 15);
-  roundbox(wx + ww - 104, y, 94, 31, 6, 0x253951);
-  text(wx + ww - 57, y + 3, "Save", 14, editable() ? mint : dim, 1);
+  roundbox(wx + 10, y, 70, 31, 6, 0x253951);
+  text(wx + 45, y + 3, "New", 14, ink, 1);
+  fit(wx + 92, y + 4, ww - 290, doc.name, doc.dirty ? 0xffcb73 : ink, 15);
+  roundbox(wx + ww - 188, y, 76, 31, 6, 0x253951);
+  text(wx + ww - 150, y + 3, "Save", 14, editable() ? mint : dim, 1);
+  roundbox(wx + ww - 104, y, 94, 31, 6, editable() ? mint : panel);
+  text(wx + ww - 57, y + 3, "Save As", 14, editable() ? bg : dim, 1);
   char line[256];
   int p = doc.first, ln = 1;
   if (!doc.binary)
@@ -318,9 +466,11 @@ static void editor_draw(void) {
            doc.binary   ? "Hex view (first 256 KiB)"
            : editable() ? (doc.dirty ? "Modified" : "Text")
                         : "Read only",
-           (long long)doc.st.st_size,
+           (long long)doc.length,
            *doc.message ? doc.message
+           : doc.origin.drive && !original_writable()
+               ? "Original read only  /  Save As to copy"
            : editable() ? "Ctrl+S saves"
-                        : "Esc returns to Files");
+                        : "Esc closes");
   fit(wx + 16, wy + wh - 31, ww - 32, line, dim, 13);
 }

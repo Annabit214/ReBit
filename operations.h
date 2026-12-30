@@ -5,6 +5,8 @@ static struct stat original;
 static char input[NAME_MAX + 1], reason[256];
 static int replace_input;
 static void leave_editor(void);
+static int new_document(void);
+static void save_as(void);
 static void edit_action(int);
 static const char *command_name(int id) {
   switch (id) {
@@ -28,6 +30,9 @@ static const char *command_name(int id) {
     return "Properties";
   case ACCESS:
     return writable() ? "Switch to read only" : "Allow writes";
+  case SAVE_NAME:
+    return "Save As";
+  case RESET_DOC:
   case DISCARD_EDIT:
     return "Discard unsaved changes?";
   default:
@@ -164,11 +169,12 @@ static int paste_file(int dest) {
   return 0;
 }
 static int naming(void) {
-  return prompt == NEW_FOLDER || prompt == NEW_TEXT || prompt == RENAME_ITEM;
+  return prompt == SAVE_NAME || prompt == NEW_FOLDER || prompt == NEW_TEXT ||
+         prompt == RENAME_ITEM;
 }
 static void ask(int id, const char *s) {
   prompt = id;
-  replace_input = id == RENAME_ITEM;
+  replace_input = id == RENAME_ITEM || id == SAVE_NAME;
   reason[0] = 0;
   snprintf(input, sizeof input, "%s", s);
 }
@@ -176,6 +182,15 @@ static struct stat pending;
 static void do_command(int id);
 static void confirm_file(void) {
   int cmd = prompt;
+  if (cmd == SAVE_NAME) {
+    save_as();
+    return;
+  }
+  if (cmd == RESET_DOC) {
+    prompt = 0;
+    new_document();
+    return;
+  }
   if (cmd == PASTE_ITEM) {
     do_command(PASTE_ITEM);
     prompt = 0;
@@ -255,7 +270,7 @@ static void do_command(int id) {
     confirm_file();
     return;
   }
-  if (id == EDIT_BACK || id == EDIT_SAVE || id == EDIT_NEW) {
+  if (id >= EDIT_SAVE && id <= PICK_CANCEL) {
     edit_action(id);
     return;
   }
@@ -404,6 +419,10 @@ static void overlay_key(char *buf, int n) {
   reason[0] = 0;
   for (int i = 0; i < n; i++) {
     unsigned char c = buf[i];
+    if (c == 13) {
+      confirm_file();
+      return;
+    }
     if (replace_input || c == 21) {
       replace_input = 0;
       input[0] = 0;
@@ -456,7 +475,7 @@ static void file_overlay(void) {
             ? (writable()
                    ? "Flush pending changes and protect this drive."
                    : "This allows permanent changes on the selected drive.")
-        : prompt == DISCARD_EDIT
+        : (prompt == DISCARD_EDIT || prompt == RESET_DOC)
             ? "Your changes will be lost."
             : "Enter a name. Existing files will not be overwritten.";
     text(x + 23, y + 47, msg, 14, dim, 0);
@@ -468,10 +487,10 @@ static void file_overlay(void) {
     roundbox(x + 275, y + 146, 152, 36, 6,
              prompt == DELETE_ITEM ? 0xffaa97 : mint);
     text(x + 351, y + 152,
-         prompt == DELETE_ITEM    ? "Delete"
-         : prompt == ACCESS       ? (writable() ? "Read only" : "Allow writes")
-         : prompt == DISCARD_EDIT ? "Discard"
-                                  : "Confirm",
+         prompt == DELETE_ITEM ? "Delete"
+         : prompt == ACCESS    ? (writable() ? "Read only" : "Allow writes")
+         : (prompt == DISCARD_EDIT || prompt == RESET_DOC) ? "Discard"
+                                                           : "Confirm",
          14, bg, 1);
   }
 }

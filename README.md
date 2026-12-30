@@ -2,9 +2,17 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor and power controls.
 
-[ReBit 0.4 update notes](UPDATE-0.4.md)
+[ReBit 0.5 update notes](UPDATE-0.5.md)
 
-![ReBit File System](files.png)
+![ReBit desktop](windows.png)
+
+## Windows and Text Editor
+
+- Terminal, Files, Editor and Disks each have a window. Drag title bars to arrange them. Click a window to focus it. Click its taskbar button to minimize or restore it. One window per app.
+- Launch Editor for a blank document, or click a file in Files. Click to move the caret. New (Ctrl+N) starts over. Esc closes the editor. Save or discard changes before opening another document.
+- Save (Ctrl+S) updates the original file, even after browsing elsewhere. Untitled documents use Save As.
+- Save As brings Files forward. Browse to a destination, enable writes on that drive, select **Save here**, enter a new name including its extension and confirm. Existing names are refused.
+- Read-only text can be edited in RAM. Saving to the source requires write access. Use Save As to keep the original intact. Text editing is limited to 256 KiB. Binary and oversized files open in a read-only hex view. Saving replaces the file and may change metadata.
 
 ## File System
 
@@ -19,7 +27,6 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Right-click a row for file actions or the background for Paste, New folder and New text file. Select **Allow writes** (Ctrl+W) and confirm on the destination. For moves, enable writes on both volumes before cutting. Switching access can clear the clipboard.
 - Copy (Ctrl+C), Cut (Ctrl+X) and Paste (Ctrl+V) work on one regular file at a time. Paste refuses existing names. Transfers can block the UI until finished. Copies and cross-volume moves transfer file contents only. Permissions, ownership, timestamps, alternate streams and other metadata can be lost.
 - Rename with F2. Delete permanently removes a file or empty folder after confirmation. No trash or undo.
-- Click a file to open Text Editor. Ctrl+S saves editable text up to 256 KiB. Esc returns to the folder. Binary and oversized files show up to 256 KiB in read-only hex. Saving replaces the file and may change metadata. Avoid editing system files.
 - Supported filesystems include ext2/3/4, Btrfs, FAT, exFAT, NTFS and ISO 9660. Live RAM and the ReBit image are protected in the GUI. Encrypted volumes need external unlocking.
 - Fully shut Windows down before writing to NTFS. A basic hibernation check cannot detect every unsafe state. Avoid writes on damaged or suspended filesystems. Back up data first.
 - Opened drives can stay mounted across folder changes. Switch writable drives back to read-only and close File System before shutdown. Wait for power-off before unplugging drives.
@@ -48,7 +55,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 | `mount` | List mounts |
 | `poweroff` | Shut down |
 
-Drag the title bar to move the window. Minimize preserves the shell. Closing the terminal ends its session. Disk Management shares the window with Terminal and leaves the shell running. Console, Reboot and Shut down ask for confirmation. Tab switches the selected button and Enter activates it.
+Drag the title bar to move the window. Minimize preserves the shell. Closing the terminal ends its session. Console, Reboot and Shut down ask for confirmation. Tab switches the selected button and Enter activates it.
 
 Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned features. No firmware editing or downloads are implemented.
 
@@ -72,15 +79,7 @@ sh vm.sh uefi      # UEFI instead
 
 Click inside the VM to capture the mouse. Press Ctrl+Alt+G to release it. Close the window to stop the VM. For the QEMU monitor without a display use `HEADLESS=1 sh vm.sh`.
 
-### Sample drives
-
-Generate local disposable test images with a C compiler, e2fsprogs, dosfstools, mtools and ntfs-3g including development headers. Sample Linux, Sample FAT and Sample NTFS contain test documents. They have no installed operating systems. Changes disappear when QEMU exits. No physical drives are passed through.
-
-```sh
-sh test-disks.sh
-TEST_DISKS=1 sh vm.sh
-(cd dist/tests && sha256sum -c hashes)
-```
+The launcher attaches only the boot image. Boot a physical PC from USB to access its actual drives. Confirm device names, sizes and contents in read-only mode before enabling writes. Test first with a disposable document on a spare drive.
 
 Alternatively, with a native QEMU installation run
 
