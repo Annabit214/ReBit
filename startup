@@ -8,6 +8,20 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 ln -s /proc/mounts /etc/mtab
 hostname rebit
+# Unpack the GRUB handoff before starting any shell. Never keep raw stores.
+if [ -f /rebit.hii ]; then
+    chmod 600 /rebit.hii
+    (
+        umask 077
+        if rebit-image --preboot /rebit.hii > /run/preboot.tmp 2>/run/preboot.log; then
+            mv /run/preboot.tmp /run/preboot-index
+        else
+            rm -f /run/preboot.tmp
+            echo 'Capture rejected' > /run/preboot-error
+        fi
+    )
+    rm -f /rebit.hii
+fi
 while read -r file; do
     gzip -dc "/modules/$file" > /run/load.ko
     insmod /run/load.ko 2>>/run/drivers.log

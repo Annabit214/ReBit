@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.1 update notes](UPDATE-1.1.md)
+[ReBit 1.2 update notes](UPDATE-1.2.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -29,6 +29,11 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Primary GPT and simple MBR layouts only. No extended MBR editing or overlapping moves. See [GParted source notes](UPSTREAM.md).
 
 ## BIOS and UEFI
+
+- **Preboot** shows a read-only snapshot taken before Linux starts. Choose the UEFI USB entry and normal Desktop option. Search settings or select **Known only**. Use `rebit-bios preboot | less` to inspect the JSON. Refresh cannot take a new boot snapshot.
+- If the firmware reader stalls, restart and select **Desktop without firmware reader** in GRUB. Legacy BIOS and Text fallback skip the reader. See [capture details and limitations](FIRMWARE.md#uefi-preboot-reader).
+
+![Preboot settings in the QEMU UEFI VM](preboot.png)
 
 - **Values** runs `rebit-bios json` automatically on open and refresh. Search the current PC's readings and use **Known only** to hide missing values. **Read chip** runs an optional desktop flash read after confirmation. Save work first. Avoid laptops and shared flash controllers. **Truncated** lists other records and live metadata. Both views are read-only. See [inspection commands, chip-read precautions and optional MSI reference](FIRMWARE.md#read-only-image-inspection).
 

@@ -50,6 +50,7 @@ enum {
   BOOT_LIST,
   ADVANCED,
   IMAGE_TAB,
+  PREBOOT_TAB,
   TRUNCATED,
   SETUP,
   TAB_COUNT
@@ -301,13 +302,14 @@ static void bios_action(int id) {
   }
   if (id >= B_TAB && id < B_TAB + TAB_COUNT) {
     btab = id - B_TAB;
+    cat_known_only = 0;
     if (browsing()) {
       cat_query[0] = 0;
       cat_filter();
     }
     return;
   }
-  if (id == B_KNOWN && btab == IMAGE_TAB) {
+  if (id == B_KNOWN && values_tab()) {
     cat_known_only = !cat_known_only;
     cat_filter();
     return;
@@ -392,12 +394,11 @@ static int bios_hit(void) {
     return B_TAB + clamp((x - 16) / ((ww - 32) / TAB_COUNT), 0, TAB_COUNT - 1);
   if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
-  if ((btab == OVERVIEW || browsing()) && y >= wh - 42 && y < wh - 11 &&
-      x >= ww - 250 && x < ww - 134)
+  if (btab != PREBOOT_TAB && (btab == OVERVIEW || browsing()) && y >= wh - 42 &&
+      y < wh - 11 && x >= ww - 250 && x < ww - 134)
     return B_CHIP;
   if (browsing()) {
-    if (btab == IMAGE_TAB && x >= ww - 396 && x < ww - 270 && y >= 100 &&
-        y < 131)
+    if (values_tab() && x >= ww - 396 && x < ww - 270 && y >= 100 && y < 131)
       return B_KNOWN;
     if (!cat_detail && y >= 139 && y < 139 + cat_rows() * row_height() &&
         cat_top + (y - 139) / row_height() < cat_hits)

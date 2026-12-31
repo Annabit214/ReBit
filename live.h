@@ -2,6 +2,10 @@
 // Read-only, per-request inventory shared by the desktop and terminal.
 #include <inttypes.h>
 #include <json-c/json.h>
+#ifndef PREBOOT_INDEX
+#define PREBOOT_INDEX "/run/preboot-index"
+#define PREBOOT_ERROR "/run/preboot-error"
+#endif
 #ifndef LIVE_INDEX
 #define LIVE_INDEX "/run/bios-index"
 #define MSI_INDEX "/etc/msi-index"
@@ -15,7 +19,9 @@ static void live_add(char kind, const char *value, const char *name,
   }
   struct json_object *r = json_object_new_object();
   json_object_object_add(r, "group",
-                         json_object_new_string(kind == 'T'   ? "other"
+                         json_object_new_string(kind == 'P'   ? "preboot"
+                                                : kind == 'U' ? "preboot-other"
+                                                : kind == 'T' ? "other"
                                                 : kind == 'I' ? "definition"
                                                               : "live"));
   json_object_object_add(r, "name", json_object_new_string(name));
@@ -26,7 +32,7 @@ static void live_add(char kind, const char *value, const char *name,
   if (live_count++)
     puts(",");
   fputs(json_object_to_json_string_ext(r, JSON_C_TO_STRING_PLAIN), stdout);
-  if (kind != 'T' && value)
+  if (kind != 'T' && kind != 'U' && value)
     known++;
   json_object_put(r);
 }
@@ -167,61 +173,15 @@ static const unsigned char *store_bytes(const char *file, unsigned size) {
   }
   return NULL;
 }
-static const char *resolve_field(char *spec, const char *detail,
-                                 char out[160]) {
-  char file[120];
-  unsigned size, off, width, op;
-  int pos = 0;
-  if (!spec ||
-      sscanf(spec, "%119s %u %u %u %u%n", file, &size, &off, &width, &op,
-             &pos) != 5 ||
-      (width != 1 && width != 2 && width != 4 && width != 8) || off >= size ||
-      width > size - off)
-    return NULL;
-  const unsigned char *data = store_bytes(file, size);
-  if (!data)
-    return NULL;
-  uint64_t v = 0;
-  memcpy(&v, data + off, width);
-  if (op == 6)
-    return v > 1 ? NULL : v ? "Enabled" : "Disabled";
-  if (op == 7) {
-    snprintf(out, 160, "%" PRIu64, v);
-    return out;
-  }
-  if (op != 5)
-    return NULL;
-  const char *p = detail;
-  char *t = spec + pos;
-  int found = 0;
-  while (*t) {
-    char *end;
-    errno = 0;
-    uint64_t choice = strtoull(t, &end, 10);
-    if (end == t || errno || !(p = strstr(p, "  |  ")))
-      return NULL;
-    p += 5;
-    if (choice == v) {
-      if (found++)
-        return NULL;
-      const char *next = strstr(p, "  |  ");
-      snprintf(out, 160, "%.*s", (int)(next ? (size_t)(next - p) : strlen(p)),
-               p);
-    }
-    t = end;
-  }
-  return found ? out : NULL;
-}
-static int live_json(void) {
+#include "field.h"
+static int live_json(int preboot_only) {
   char board[160], vendor[160], version[128], date[64], source[96] = "This PC",
                                                         hash[80] = "";
   fw_line(FW_SYS "/class/dmi/id/board_name", board, sizeof board);
   fw_line(FW_SYS "/class/dmi/id/board_vendor", vendor, sizeof vendor);
   fw_line(FW_SYS "/class/dmi/id/bios_version", version, sizeof version);
   fw_line(FW_SYS "/class/dmi/id/bios_date", date, sizeof date);
-  int msi = (strcasestr(vendor, "micro-star") || !strcasecmp(vendor, "MSI")) &&
-            !strcmp(board, "A320M-A PRO (MS-7C51)") &&
-            !strcmp(version, "1.30") && !strcmp(date, "11/08/2019");
+  int msi = matches_msi(vendor, board, version, date);
   FILE *f = fopen(LIVE_INDEX, "r");
   int reference = 0, resolve = 0;
   if (!f && msi && errno == ENOENT) {
@@ -249,46 +209,101 @@ static int live_json(void) {
   json_object_object_add(header, "source", json_object_new_string(source));
   json_object_object_add(header, "image_sha256",
                          *hash ? json_object_new_string(hash) : NULL);
+  FILE *snap = fopen(PREBOOT_INDEX, "r");
+  char state[96] = "No snapshot";
+  unsigned lists = 0, forms = 0, buffers = 0, bytes = 0;
+  if (!access(FW_SYS "/firmware/efi", F_OK))
+    strcpy(state, access(PREBOOT_ERROR, F_OK) ? "Reader skipped or unavailable"
+                                              : "Capture rejected");
+  else
+    strcpy(state, "Legacy boot");
+  if (snap) {
+    char line[1600];
+    int valid = 0;
+    while (fgets(line, sizeof line, snap)) {
+      if (sscanf(line, "H\t%95[^\t]\t%u\t%u\t%u\t%u", state, &lists, &forms,
+                 &buffers, &bytes) == 5) {
+        valid = 1;
+        break;
+      }
+    }
+    if (!valid) {
+      fclose(snap);
+      snap = NULL;
+      strcpy(state, "Invalid snapshot");
+      partial = 1;
+    } else
+      rewind(snap);
+  }
+  json_object_object_add(header, "preboot", json_object_new_string(state));
+  json_object_object_add(header, "package_lists", json_object_new_int(lists));
+  json_object_object_add(header, "form_packages", json_object_new_int(forms));
+  json_object_object_add(header, "preboot_buffers",
+                         json_object_new_int(buffers));
+  json_object_object_add(header, "hii_bytes", json_object_new_int(bytes));
   printf("{\"system\":%s,\"settings\":[\n",
          json_object_to_json_string_ext(header, JSON_C_TO_STRING_PLAIN));
   json_object_put(header);
-  live_add('L', access(FW_SYS "/firmware/efi", F_OK) ? "Legacy" : "UEFI",
-           "Boot mode", "This PC", board);
-  if (*version)
-    live_add('L', strcasecmp(version, "unknown") ? version : NULL,
-             "BIOS version", "SMBIOS", date);
-  standard_values();
-  if (f) {
-    char line[2800];
-    while (fgets(line, sizeof line, f)) {
+  if (snap) {
+    char line[1600];
+    while (fgets(line, sizeof line, snap)) {
+      if (line[0] == 'H')
+        continue;
       if (!strchr(line, '\n')) {
         partial = 1;
         break;
       }
       line[strcspn(line, "\r\n")] = 0;
-      char *p = line, *type = strsep(&p, "\t"), *name = strsep(&p, "\t"),
-           *menu = strsep(&p, "\t"), *info = strsep(&p, "\t");
-      if (!info || !name || !menu || (*type != 'I' && *type != 'T')) {
+      char *v = line, *type = strsep(&v, "\t"), *name = strsep(&v, "\t"),
+           *menu = strsep(&v, "\t"), *info = strsep(&v, "\t");
+      if (!v || !name || !menu || !info || (*type != 'P' && *type != 'T')) {
         partial = 1;
         continue;
       }
-      char value[160], detail[850];
-      const char *result = resolve && *type == 'I' &&
-                                   !strcasestr(name, "password") &&
-                                   !strcasestr(name, "secret")
-                               ? resolve_field(p, info, value)
-                               : NULL;
-      const char *origin = result      ? "Stored EFI value"
-                           : !resolve  ? "Offline definition"
-                           : !p || !*p ? "No supported mapping"
-                           : access(FW_SYS "/firmware/efi/efivars", F_OK)
-                               ? "Requires UEFI runtime access"
-                               : "Store unavailable or incompatible";
-      snprintf(detail, sizeof detail, "%s   /   %s", origin, info);
-      live_add(*type, result, name, menu, detail);
+      live_add(*type == 'T' ? 'U' : 'P', *v ? v : NULL, name, menu, info);
     }
-    fclose(f);
+    fclose(snap);
   }
+  if (!preboot_only) {
+    live_add('L', access(FW_SYS "/firmware/efi", F_OK) ? "Legacy" : "UEFI",
+             "Boot mode", "This PC", board);
+    if (*version)
+      live_add('L', strcasecmp(version, "unknown") ? version : NULL,
+               "BIOS version", "SMBIOS", date);
+    standard_values();
+    if (f) {
+      char line[2800];
+      while (fgets(line, sizeof line, f)) {
+        if (!strchr(line, '\n')) {
+          partial = 1;
+          break;
+        }
+        line[strcspn(line, "\r\n")] = 0;
+        char *p = line, *type = strsep(&p, "\t"), *name = strsep(&p, "\t"),
+             *menu = strsep(&p, "\t"), *info = strsep(&p, "\t");
+        if (!info || !name || !menu || (*type != 'I' && *type != 'T')) {
+          partial = 1;
+          continue;
+        }
+        char value[160], detail[850];
+        const char *result = resolve && *type == 'I' &&
+                                     !strcasestr(name, "password") &&
+                                     !strcasestr(name, "secret")
+                                 ? resolve_field(p, info, value)
+                                 : NULL;
+        const char *origin = result      ? "Stored EFI value"
+                             : !resolve  ? "Offline definition"
+                             : !p || !*p ? "No supported mapping"
+                             : access(FW_SYS "/firmware/efi/efivars", F_OK)
+                                 ? "Requires UEFI runtime access"
+                                 : "Store unavailable or incompatible";
+        snprintf(detail, sizeof detail, "%s   /   %s", origin, info);
+        live_add(*type, result, name, menu, detail);
+      }
+    }
+  }
+  if (f)
+    fclose(f);
   for (unsigned i = 0; i < sizeof live_stores / sizeof *live_stores; i++)
     free(live_stores[i].data);
   printf("\n],\"known\":%d,\"limited\":%s}\n", known,

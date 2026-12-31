@@ -11,7 +11,9 @@ static CatalogRow *catalog;
 static int cat_detail, cat_known_only, cat_known;
 static int *results, cat_count, cat_hits, cat_pos, cat_top, cat_partial;
 static char cat_query[64], cat_source[64];
-static int browsing(void) { return btab == IMAGE_TAB || btab == TRUNCATED; }
+static char preboot_status[96], preboot_summary[160];
+static int values_tab(void) { return btab == IMAGE_TAB || btab == PREBOOT_TAB; }
+static int browsing(void) { return values_tab() || btab == TRUNCATED; }
 static int cat_rows(void) { return (wh - 230) / row_height(); }
 static void cat_move(int delta) {
   cat_pos = clamp(cat_pos + delta, 0, cat_hits ? cat_hits - 1 : 0);
@@ -23,10 +25,12 @@ static void cat_filter(void) {
   cat_hits = cat_top = cat_pos = 0;
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
-    if ((r->kind != 'T') != (btab == IMAGE_TAB))
+    if ((r->kind == 'T'   ? TRUNCATED
+         : r->kind == 'P' ? PREBOOT_TAB
+                          : IMAGE_TAB) != btab)
       continue;
     int known = strcmp(r->value, "Unknown") != 0;
-    if (!known && cat_known_only && btab == IMAGE_TAB)
+    if (!known && cat_known_only && values_tab())
       continue;
     if (!*cat_query || strcasestr(r->value, cat_query) ||
         strcasestr(r->name, cat_query) || strcasestr(r->menu, cat_query) ||
@@ -66,6 +70,8 @@ static void cat_load(void) {
     catalog = calloc(36864, sizeof *catalog);
   if (!results)
     results = calloc(36864, sizeof *results);
+  strcpy(preboot_status, "Reader unavailable");
+  *preboot_summary = 0;
   strcpy(cat_source, "Reader unavailable");
   FILE *pipe = popen("/bin/rebit-bios json", "r");
   struct json_object *root = pipe ? json_object_from_fd(fileno(pipe)) : NULL;
@@ -77,6 +83,20 @@ static void cat_load(void) {
         json_object_get_string(json_object_object_get(system, "source"));
     if (source && json_object_is_type(settings, json_type_array)) {
       snprintf(cat_source, sizeof cat_source, "%s", source);
+      const char *state =
+          json_object_get_string(json_object_object_get(system, "preboot"));
+      snprintf(preboot_status, sizeof preboot_status, "%s",
+               state ? state : "No snapshot");
+      int lists =
+          json_object_get_int(json_object_object_get(system, "package_lists"));
+      int forms =
+          json_object_get_int(json_object_object_get(system, "form_packages"));
+      int buffers = json_object_get_int(
+          json_object_object_get(system, "preboot_buffers"));
+      snprintf(preboot_summary, sizeof preboot_summary,
+               "At boot   /   %d package lists   /   %d form packages   /   %d "
+               "buffers   /   Read only",
+               lists, forms, buffers);
       cat_partial =
           json_object_get_boolean(json_object_object_get(root, "limited"));
       for (size_t i = 0; i < json_object_array_length(settings); i++) {
@@ -93,9 +113,11 @@ static void cat_load(void) {
           cat_partial = 1;
           continue;
         }
-        cat_add(!strcmp(group, "other")  ? 'T'
-                : !strcmp(group, "live") ? 'L'
-                                         : 'I',
+        cat_add(!strcmp(group, "preboot")         ? 'P'
+                : !strcmp(group, "preboot-other") ? 'T'
+                : !strcmp(group, "other")         ? 'T'
+                : !strcmp(group, "live")          ? 'L'
+                                                  : 'I',
                 name, menu, detail, value ? value : "Unknown");
       }
     }
@@ -148,13 +170,16 @@ static void cat_draw(void) {
   char buf[210];
   snprintf(buf, sizeof buf, "%s   /   %d%s", cat_source, cat_hits,
            cat_partial ? " (limit)" : "");
-  if (btab == IMAGE_TAB) {
-    snprintf(buf, sizeof buf, "%s   /   %d of %d known%s", cat_source,
-             cat_known, cat_hits, cat_partial ? " (limit)" : "");
+  if (values_tab()) {
+    snprintf(buf, sizeof buf, "%s   /   %d of %d known%s",
+             btab == PREBOOT_TAB ? preboot_status : cat_source, cat_known,
+             cat_hits, cat_partial ? " (limit)" : "");
+    if (w < 730)
+      snprintf(buf, sizeof buf, "%d of %d known", cat_known, cat_hits);
     fw_button(x + w - 380, y - 2, 126,
               cat_known_only ? "Show all" : "Known only", 1, cat_known_only);
   }
-  fit(x + 4, y + 2, w - (btab == IMAGE_TAB ? 390 : 256), buf, mint, 15);
+  fit(x + 4, y + 2, w - (values_tab() ? 390 : 256), buf, mint, 15);
   roundbox(x + w - 245, y - 2, 245, 30, 5, bg);
   text(x + w - 235, y + 1, "Find", 14, dim, 0);
   input_text(x + w - 189, y + 1, 174, cat_query);
@@ -186,7 +211,7 @@ static void cat_draw(void) {
     }
     if (*p)
       fit(x + 14, wy + wh - 118, w - 28,
-          "More in Terminal: rebit-bios inspect list | less", dim, 14);
+          "More in Terminal: rebit-bios json | less", dim, 14);
   }
   for (int i = 0; !cat_detail && i < cat_rows() && i + cat_top < cat_hits;
        i++) {
@@ -198,7 +223,20 @@ static void cat_draw(void) {
     fw_row(wy + 139 + i * row_height(), i, r->name, buf,
            i + cat_top == cat_pos);
   }
-  if (!cat_hits) {
+  if (!cat_hits && btab == PREBOOT_TAB) {
+    fit(x + 8, y + 54, w - 16,
+        *cat_query       ? "No matches. Press Esc to clear."
+        : cat_known_only ? "No known values. Choose Show all."
+                         : preboot_status,
+        ink, 16);
+    if (!*cat_query && !cat_known_only) {
+      fit(x + 8, y + 92, w - 16,
+          "Select the UEFI USB entry and the normal Desktop option.", mint, 15);
+      fit(x + 8, y + 124, w - 16,
+          "Some boards publish no forms. Values shows Linux readings.", dim,
+          15);
+    }
+  } else if (!cat_hits) {
     fit(x + 8, y + 54, w - 16,
         *cat_query ? "No matches. Press Esc to clear the filter."
                    : "No records available for this view.",

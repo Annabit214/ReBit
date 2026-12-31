@@ -189,8 +189,8 @@ static void fw_native(void) {
       ink, 16);
 }
 static void bios_draw(void) {
-  const char *tabs[] = {"Overview", "Monitor",   "Boot", "Advanced",
-                        "Values",   "Truncated", "Setup"};
+  const char *tabs[] = {"Overview", "Monitor", "Boot",      "Advanced",
+                        "Values",   "Preboot", "Truncated", "Setup"};
   int w = (ww - 32) / TAB_COUNT;
   for (int i = 0; i < TAB_COUNT; i++) {
     int x = wx + 16 + w * i, y = wy + 52;
@@ -198,7 +198,10 @@ static void bios_draw(void) {
              i == btab                 ? 0x21485c
              : inside(x, y, w - 4, 39) ? 0x24384f
                                        : panel);
-    text(x + w / 2 - 2, y + 7, tabs[i], w < 104 ? 13 : fw_font(),
+    text(x + w / 2 - 2, y + 7, tabs[i],
+         w < 83    ? 12
+         : w < 104 ? 13
+                   : fw_font(),
          i == btab ? mint : ink, 1);
     if (i == btab)
       box(x + 12, y + 36, w - 28, 3, mint);
@@ -218,6 +221,8 @@ static void bios_draw(void) {
     status = bstatus;
   else if (bios_changed() && btab != BOOT_LIST)
     status = "Boot order staged. Apply or reset in Boot before other changes.";
+  else if (btab == PREBOOT_TAB)
+    status = preboot_summary;
   else if (browsing())
     status =
         btab == IMAGE_TAB
@@ -233,7 +238,7 @@ static void bios_draw(void) {
     status = "Only settings reported by the motherboard appear here.";
   else if (btab == SETUP && strncmp(bstatus, "Could not", 9))
     status = "This changes the next startup only. Restart separately.";
-  int show_chip = browsing() || btab == OVERVIEW;
+  int show_chip = (browsing() && btab != PREBOOT_TAB) || btab == OVERVIEW;
   if (show_chip) {
     fw_button(wx + ww - 250, wy + wh - 42, 116,
               probe_pid ? "Reading..." : "Read chip", bios_allowed(B_CHIP), 0);

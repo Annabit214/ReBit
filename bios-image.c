@@ -75,6 +75,7 @@ static void bind_question(const Byte *q, unsigned len) {
            off, width, *q);
 }
 
+#include "preboot-decode.h"
 static unsigned packages, questions, gaps, volumes, expanded, records;
 static size_t work = 256 * MB;
 static void spend(size_t n) {
@@ -90,7 +91,11 @@ static void row(char group, const char *name, const char *detail,
     fprintf(stderr, "Too many records.\n");
     exit(2);
   }
-  if (!raw)
+  if (snapshot) {
+    printf("%c\t%s\t%s\t%s%s%s\t%s\n", group == 'I' ? 'P' : 'T', name, detail,
+           *captured ? origin : "Preboot", " / ", info, captured);
+    captured[0] = origin[0] = 0;
+  } else if (!raw)
     printf("%c\t%s\t%s\t%s\t%s\n", group, name, detail, info, binding);
   binding[0] = 0;
   if (group == 'T')
@@ -232,6 +237,15 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       if (op == 0x5f && !vendor_scope)
         vendor_scope = depth_now;
     }
+    if (snapshot && op == 3 && len >= 8) {
+      label(u16(q + 2), name, sizeof name);
+      label(u16(q + 6), captured, sizeof captured);
+      if (*name && *captured && !strcasestr(name, "password") &&
+          !strcasestr(name, "secret"))
+        printf("T\t%s\t%s\tPreboot text / %s\t\n", name,
+               *menu ? menu : "Firmware text", captured);
+      captured[0] = 0;
+    }
     if (op == 1 && len >= 6) {
       label(u16(q + 4), menu, sizeof menu);
       continue;
@@ -262,8 +276,14 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       snprintf(name, sizeof name, "String #%u", u16(q + 2));
     snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
              section, offset, pos);
-    if (supported && !vendor_scope)
-      bind_question(q, len);
+    uint64_t current = 0;
+    int matched = 0, have = 0;
+    if (supported && !vendor_scope) {
+      if (!snapshot)
+        bind_question(q, len);
+      else if (!strcasestr(name, "password") && !strcasestr(name, "secret"))
+        have = capture_value(q, len, &current);
+    }
     if (op == 5 && (q[1] & 128)) {
       unsigned depth = 1;
       for (unsigned j = i; j < n && depth;) {
@@ -272,6 +292,16 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
         if (p[j] == 9 && l >= 6) {
           char choice[110];
           label(u16(p + j + 2), choice, sizeof choice);
+          if (have && p[j + 5] <= 3 && l >= 6 + (1u << p[j + 5])) {
+            uint64_t code = 0;
+            memcpy(&code, p + j + 6, 1u << p[j + 5]);
+            if (code == current) {
+              if (!matched++)
+                strcpy(captured, choice);
+              else
+                captured[0] = 0;
+            }
+          }
           if (*binding) {
             unsigned t = p[j + 5];
             if (!*choice || t > 3 || l < 6 + (1u << t) ||
@@ -381,7 +411,86 @@ static void image(const Byte *b, unsigned n) {
     i += len - 1;
   }
 }
+// Each exported HII package list carries its own string IDs. Do not guess
+// adjacency across lists as the offline ROM scanner sometimes has to.
+static int preboot(const Byte *b, unsigned n) {
+  if (n < sizeof(struct rb_header))
+    return 0;
+  snapshot = (const struct rb_header *)b;
+  unsigned start = sizeof *snapshot;
+  if (snapshot->magic != RB_MAGIC || snapshot->hii > RB_MAX_HII ||
+      snapshot->hii > n - start || snapshot->status > RB_LOW_MEMORY ||
+      snapshot->routed >> RB_STORES)
+    return 0;
+  unsigned end = start + snapshot->hii, pos = end, count = 0;
+  for (unsigned i = 0; i < RB_KEYS; i++) {
+    unsigned size = snapshot->length[i];
+    if (size > RB_MAX_STORE || size > n - pos)
+      return 0;
+    payload[i] = b + pos;
+    pos += size;
+    if (size)
+      count++;
+  }
+  if (pos != n)
+    return 0;
+  init_names();
+  globals();
+  unsigned lists = 0;
+  while (start < end) {
+    if (end - start < 24)
+      return 0;
+    unsigned size = u32(b + start + 16);
+    if (size < 24 || size > end - start)
+      return 0;
+    unsigned limit = start + size;
+    const Byte *strings_pkg = NULL;
+    for (unsigned j = start + 20; j < limit;) {
+      if (limit - j < 4)
+        return 0;
+      unsigned l = len24(b + j);
+      if (l < 4 || l > limit - j)
+        return 0;
+      const Byte *s = b + j;
+      if (s[3] == 4 && l >= 50) {
+        unsigned hdr = u32(s + 4);
+        if (hdr >= 49 && hdr < l && hdr == u32(s + 8) &&
+            memchr(s + 46, 0, hdr - 46) &&
+            (!memcmp(s + 46, "en-", 3) || !memcmp(s + 46, "en\0", 3)))
+          strings_pkg = s;
+      }
+      j += l;
+    }
+    for (unsigned j = start + 20; j < limit;) {
+      unsigned l = len24(b + j);
+      if (b[j + 3] == 2) {
+        if (l >= 28 && b[j + 4] == 14 && (b[j + 5] & 127) >= 23 &&
+            valid(b + j, l))
+          forms(b + j, j, start, strings_pkg);
+        else
+          row('T', "Unsupported form package", "Preboot",
+              "Malformed or nonstandard IFR");
+      }
+      j += l;
+    }
+    start = limit;
+    lists++;
+  }
+  const char *message[] = {"UEFI snapshot", "No HII protocol",
+                           "HII export failed", "HII over 16 MiB",
+                           "Not enough firmware memory"};
+  printf("H\t%s\t%u\t%u\t%u\t%u\n", message[snapshot->status], lists, packages,
+         count, snapshot->hii);
+  msi_supplement();
+  return !fflush(stdout) && !ferror(stdout);
+}
+
 int main(int argc, char **argv) {
+  int boot = argc == 3 && !strcmp(argv[1], "--preboot");
+  if (boot) {
+    argv++;
+    argc--;
+  }
   if (argc == 3 && !strcmp(argv[1], "--raw")) {
     raw = 1;
     argv++;
@@ -403,6 +512,11 @@ int main(int argc, char **argv) {
   if (!b || !f || fread(b, 1, n, f) != n)
     return 2;
   fclose(f);
+  if (boot) {
+    int ok = preboot(b, n);
+    free(b);
+    return ok ? 0 : 1;
+  }
   image(b, n);
   free(b);
   fprintf(stderr,

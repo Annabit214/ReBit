@@ -5,6 +5,10 @@ iso=/tmp/image
 k=$(ls /lib/modules)
 mkdir -p "$iso/boot/grub"
 for dir in bin dev etc proc sys root tmp run mnt modules usr/bin usr/sbin sbin lib usr/lib; do mkdir -p "$r/$dir"; done
+# Keep the optional module beside the config, outside GRUB's own module tree.
+gcc -Os -Wall -Wextra -ffreestanding -fno-stack-protector -fno-pic -fno-pie \
+    -fno-asynchronous-unwind-tables -mno-red-zone -mcmodel=large -mgeneral-regs-only \
+    -maccumulate-outgoing-args -c grub-hii.c -o "$iso/boot/rebithii.mod"
 cp grub.cfg "$iso/boot/grub"
 cp /boot/vmlinuz-lts "$iso/boot/linux"
 cp /bin/busybox.static "$r/bin/busybox"
@@ -63,13 +67,14 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.1   /   Command guide
+ReBit 1.2   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
   diskpart              ReBit interactive disk shell (help for subset)
   chkdsk /dev/PART      Offline filesystem check. Use /f for limited repair
   rebit-bios            Firmware details and UEFI boot entries
+  rebit-bios preboot    Firmware snapshot taken by GRUB (JSON)
   rebit-bios json       Live firmware values and unknown settings
   rebit-bios inspect    Read BIOS image or request a chip read
   bcdboot bootrec sfc dism   Export commands for Windows Recovery

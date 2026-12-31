@@ -8,6 +8,17 @@
 - Boot order, next entry and timeout use [efibootmgr](https://manpages.debian.org/testing/efibootmgr/efibootmgr.8.en.html). Unreadable or inconsistent boot lists disable order editing. Legacy boot does not provide EFI runtime variables.
 - The GUI supports up to 128 ordered boot entries and 96 live sensor readings. Exact options depend on the board, driver, firmware revision and boot mode.
 
+## UEFI preboot reader
+
+- Choose **UEFI** for the USB in the PC's boot menu. The regular Desktop and Terminal entries load the reader. ReBit is unsigned. On the MSI MS-7C51 use F11 for the one-time boot menu. No direct chip read is required.
+- ReBit loads a GRUB 2.12 x86-64 EFI module before Linux. It requests all published [HII package lists](https://uefi.org/specs/UEFI/2.10/34_HII_Protocols.html), up to 16 MiB. A package list groups forms and their strings. Drivers can omit forms until the manufacturer setup screen opens.
+- The module issues read-only ExtractConfig requests for known buffer identifiers with a unique device path. These include Setup, AmdSetup, AMD_PBS_SETUP, AOD_SETUP, UsbSupport and two EDK II buffers seen in OVMF. It also requests selected UEFI variables before boot services exit. It does not route configuration changes, probe SPI or copy the entire flash chip.
+- GRUB provides a virtual file on its proc filesystem. The initrd command wraps it in a newc archive in memory. Startup validates the handoff, creates a private display index in /run and unlinks the raw file before the first shell. Nothing is saved on the USB or internal disks. Treat JSON output as private.
+- BIOS → Preboot and `rebit-bios preboot` read the same boot snapshot. `rebit-bios json` includes both snapshot and live groups. Preboot-other records appear under Truncated. Package counts include non-setting resources. Known counts describe individual visible rows, including duplicates, conditional controls and inactive form state. A displayed value may differ from the hardware's active state.
+- The decoder handles common English UCS-2 strings, basic choices, checkboxes and unsigned numbers. Driver state, private variables, dynamic controls and other encodings may remain unknown. When the exact supported MSI identity matches and HII omits a store, the optional local reference can label captured bytes if store identity, length and layout checks pass.
+- If collection is unavailable, use Values for Linux readings. Firmware callbacks execute on the motherboard before Linux and can stall. Restart and choose **Desktop without firmware reader** to skip the module. Text fallback and legacy boot skip it too. The reader makes no permanent boot changes.
+- Test the handoff parser with `docker run --rm -v "$PWD:/src:ro" rebit-builder sh test-preboot.sh`. For the firmware path, use `sh vm.sh uefi` with a disposable OVMF variable store.
+
 ## Live settings
 
 - Opening BIOS or using Refresh automatically runs `rebit-bios json` and parses its output in RAM. BIOS → Values shows all detected settings for this machine. Known only filters the search results. Details identifies the source. Counts describe detected rows, including conditional duplicates, and cannot measure completeness.
@@ -15,7 +26,6 @@
 - Standard values come from SMBIOS, UEFI runtime variables and Linux firmware attributes. Legacy boot lacks EFI runtime access. A verified chip read can supply additional definitions. A local MSI reference is eligible only for an MSI A320M-A PRO (MS-7C51) reporting 1.30 dated 11/08/2019. Manually imported files never drive live lookups.
 - For recognized [UEFI buffer questions](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_10_Aug29.pdf#page=1630), ReBit checks store name and GUID, reported length, offset and width. Only selected Setup, AmdSetup, AMD_PBS_SETUP, AOD_SETUP and UsbSupport stores are read. Unsigned numbers, booleans and unique matching choice codes can resolve. This assumes the buffer mirrors the same-named variable. Firmware callbacks can use other storage. A stored value may be inactive, stale or interpreted differently by firmware. Do not use the mappings for writes.
 - **Read chip** on Overview or Values runs the same desktop probe as the CLI in a background process after typing READ. Automatic refresh does not probe SPI. Repeated reads keep the original private dump if new bytes differ. Portable chassis detection is a precaution and cannot establish hardware compatibility. [Flashrom's hardware warning](https://manpages.ubuntu.com/manpages/bionic/man8/flashrom.8.html) explains the risks of embedded controllers sharing flash.
-- Reads run under Linux. A future pre-boot reader could use [UEFI HII ExportPackageLists](https://uefi.org/sites/default/files/resources/UEFI_Spec_2_8_C_Jan_2021.pdf#page=2073) for forms installed before Linux starts. That interface does not guarantee access to all manufacturer settings.
 
 ## Read-only image inspection
 

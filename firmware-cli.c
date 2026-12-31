@@ -9,6 +9,8 @@ static int confirm(void) {
   return isatty(0) && fgets(buf, sizeof buf, stdin) && !strcmp(buf, "UEFI\n");
 }
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "preboot"))
+    return live_json(1);
   int setup = fw_setup_state();
   if (argc == 2 && (!strcmp(argv[1], "setup") || !strcmp(argv[1], "cancel"))) {
     int enable = !strcmp(argv[1], "setup");
@@ -24,7 +26,7 @@ int main(int argc, char **argv) {
   }
   fw_options();
   if (argc == 2 && !strcmp(argv[1], "json"))
-    return live_json();
+    return live_json(0);
   if (argc == 4 && !strcmp(argv[1], "set")) {
     for (int i = 0; i < option_count; i++) {
       FwOption *o = options_fw + i;
@@ -45,7 +47,8 @@ int main(int argc, char **argv) {
     return puts("Setting or value unavailable."), 1;
   }
   if (argc != 1)
-    return puts("rebit-bios [json | setup | cancel | set PROVIDER/KEY VALUE]"),
+    return puts("rebit-bios [json | preboot | setup | cancel | set "
+                "PROVIDER/KEY VALUE]"),
            2;
   unsigned char secure;
   printf("Firmware setup   %s\n", setup < 0 ? "Manual entry"
