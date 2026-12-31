@@ -149,7 +149,7 @@ static void fw_list(void) {
     fit(wx + 22, y + 4, ww - 370, buf, ink, 16);
     fw_button(right - 338, y, 104, "Previous", o->editable, 0);
     fw_button(right - 228, y, 104, "Next", o->editable, 0);
-    fw_button(right - 118, y, 102, "Apply", bios_allowed(B_OPTION), 1);
+    fw_button(right - 118, y, 102, "Stage", bios_allowed(B_OPTION), 1);
   }
 }
 static void fw_native(void) {
@@ -189,9 +189,18 @@ static void fw_native(void) {
       ink, 16);
 }
 static void bios_draw(void) {
-  const char *tabs[] = {"Overview", "Monitor", "Boot",      "Advanced",
-                        "Values",   "Preboot", "Truncated", "Setup"};
+  char review[32];
+  snprintf(review, sizeof review, "Review %d", review_count());
+  const char *tabs[] = {"Overview", "Monitor", "Boot",    "Advanced",  "Tune",
+                        review,     "Values",  "Preboot", "Truncated", "Setup"};
   int w = (ww - 32) / TAB_COUNT;
+  if (w < 78) {
+    tabs[ADVANCED] = "Board";
+    tabs[TRUNCATED] = "Other";
+    tabs[OVERVIEW] = "Info";
+    tabs[MONITOR] = "Stats";
+    tabs[REVIEW] = "Review";
+  }
   for (int i = 0; i < TAB_COUNT; i++) {
     int x = wx + 16 + w * i, y = wy + 52;
     roundbox(x, y, w - 4, 39, 6,
@@ -210,6 +219,8 @@ static void bios_draw(void) {
     fw_overview();
   else if (btab == BOOT_LIST)
     fw_boot();
+  else if (btab == TUNE || btab == REVIEW)
+    tune_view(NULL);
   else if (browsing())
     cat_draw();
   else if (btab == SETUP)
@@ -221,6 +232,20 @@ static void bios_draw(void) {
     status = bstatus;
   else if (bios_changed() && btab != BOOT_LIST)
     status = "Boot order staged. Apply or reset in Boot before other changes.";
+  else if ((btab == TUNE || btab == REVIEW || btab == ADVANCED) && *tune_msg)
+    status = tune_msg;
+  else if (btab == TUNE)
+    status =
+        driver_curve
+            ? "Choose a point and raise its speed. Stage before reviewing."
+            : "Manual curves are drafts only. Apply requires driver support.";
+  else if (btab == REVIEW)
+    status = xmanual || fmanual
+                 ? "Remove manual plans to enable driver writes. Use Setup for "
+                   "manual changes."
+                 : "Check each change. Memory profiles can prevent startup.";
+  else if (btab == IMAGE_TAB && *comparison)
+    status = comparison;
   else if (btab == PREBOOT_TAB)
     status = preboot_summary;
   else if (browsing())

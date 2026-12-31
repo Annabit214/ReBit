@@ -22,7 +22,20 @@ enum {
   B_DETAIL,
   B_CHIP,
   B_KNOWN,
-  B_TAB = 11030,
+  B_APPLY,
+  B_REMOVE,
+  B_EMPTY,
+  B_XPREV,
+  B_XNEXT,
+  B_XADD,
+  B_FADD,
+  B_TDOWN,
+  B_TUP,
+  B_DDOWN,
+  B_DUP,
+  B_POINT = 11040,
+  B_TAB = 11050,
+  B_CURVE = 11070,
   B_ROW = 11100
 };
 typedef struct {
@@ -49,6 +62,8 @@ enum {
   MONITOR,
   BOOT_LIST,
   ADVANCED,
+  TUNE,
+  REVIEW,
   IMAGE_TAB,
   PREBOOT_TAB,
   TRUNCATED,
@@ -159,6 +174,9 @@ static int row_height(void);
 static void fw_row(int, int, const char *, const char *, int);
 static void fw_button(int, int, int, const char *, int, int);
 #include "bios-catalog.h"
+static int bios_allowed(int);
+static int fw_rows(void);
+#include "bios-tune.h"
 static void bios_load(void) {
   bsel = btop = bconfirm = 0;
   bios_field("bios_vendor", vendor, sizeof vendor);
@@ -167,6 +185,7 @@ static void bios_load(void) {
   bios_field("bios_date", date_bios, sizeof date_bios);
   system_info();
   cat_load();
+  tune_load();
   if (!bios_read(&firmware)) {
     memset(&firmware, 0, sizeof firmware);
     strcpy(bstatus,
@@ -183,6 +202,8 @@ static int row_height(void) { return large_fw ? 38 : 33; }
 static int bios_rows(void) { return (wh - 240) / row_height(); }
 static int fw_rows(void) { return (wh - 222) / row_height(); }
 static void fw_scroll(int delta) {
+  if (btab == REVIEW)
+    review_scroll(delta);
   if (browsing())
     cat_move(delta);
   if (btab == ADVANCED) {
@@ -208,6 +229,8 @@ static int bios_allowed(int id) {
     return 1;
   if (probe_pid)
     return 0;
+  if (id == B_APPLY)
+    return planned && !xmanual && !fmanual && !bios_changed();
   if (id == B_CHIP)
     return !bios_changed();
   if (id == B_SETUP)
@@ -231,12 +254,18 @@ static int bios_allowed(int id) {
   return id == B_NEXT && !bios_changed();
 }
 static void bios_commit(void) {
-  if (bconfirm == B_SETUP || bconfirm == B_TIMEOUT || bconfirm == B_OPTION) {
+  if (bconfirm == B_APPLY) {
+    if (bios_allowed(B_APPLY))
+      fw_apply_plan(tune_msg, sizeof tune_msg);
+    bios_load();
+    review_scroll(0);
+    return;
+  }
+  if (bconfirm == B_SETUP || bconfirm == B_TIMEOUT) {
     int ok = 0, mode = bconfirm, requested = !setup_state;
     if (mode == B_SETUP)
       ok = fw_setup(requested);
-    if (mode == B_OPTION)
-      ok = fw_set(options_fw + fw_index, fw_pick);
+
     if (mode == B_TIMEOUT) {
       uint16_t old;
       char seconds[12];
@@ -309,18 +338,24 @@ static void bios_action(int id) {
     }
     return;
   }
+  if ((btab == TUNE || btab == REVIEW) && tune_action(id))
+    return;
   if (id == B_KNOWN && values_tab()) {
     cat_known_only = !cat_known_only;
     cat_filter();
     return;
   }
   if (id == B_DETAIL && browsing()) {
-    cat_detail = !cat_detail;
+    cat_enter();
     return;
   }
   if (id >= B_ROW) {
-    if (browsing())
+    if (browsing()) {
       cat_move(id - B_ROW - cat_pos);
+      cat_enter();
+    }
+    if (btab == REVIEW)
+      review_scroll(id - B_ROW - review_pos);
     if (btab == BOOT_LIST)
       bios_select(id - B_ROW);
     if (btab == ADVANCED)
@@ -356,6 +391,13 @@ static void bios_action(int id) {
   }
   if (!bios_allowed(id))
     return;
+  if (id == B_OPTION) {
+    strcpy(tune_msg, fw_stage(options_fw + fw_index, fw_pick)
+                         ? "Change staged. Open Review."
+                         : "Could not stage. Check queue capacity.");
+    fw_pick = -1;
+    return;
+  }
   if (id == B_REFRESH) {
     bios_load();
     if (!probe_pid)
@@ -397,6 +439,11 @@ static int bios_hit(void) {
   if (btab != PREBOOT_TAB && (btab == OVERVIEW || browsing()) && y >= wh - 42 &&
       y < wh - 11 && x >= ww - 250 && x < ww - 134)
     return B_CHIP;
+  if (btab == TUNE || btab == REVIEW) {
+    int hit = -1;
+    tune_view(&hit);
+    return hit;
+  }
   if (browsing()) {
     if (values_tab() && x >= ww - 396 && x < ww - 270 && y >= 100 && y < 131)
       return B_KNOWN;
@@ -527,9 +574,8 @@ static void bios_prompt(void) {
                             : "Open setup on the next restart?");
   else if (bconfirm == B_TIMEOUT)
     snprintf(buf, sizeof buf, "Set boot wait to %d seconds?", timeout_edit);
-  else if (bconfirm == B_OPTION)
-    snprintf(buf, sizeof buf, "%.50s  ->  %.50s", options_fw[fw_index].name,
-             fw_new);
+  else if (bconfirm == B_APPLY)
+    snprintf(buf, sizeof buf, "Apply %d changes? No rollback.", planned);
   else if (bconfirm == B_ORDER)
     snprintf(buf, sizeof buf, "Save order with %04X first?", working.order[0]);
   else if (bconfirm == B_CLEAR)

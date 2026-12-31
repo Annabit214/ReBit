@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #include "firmware.h"
+#include "fw-plan.h"
 #include "live.h"
 static int confirm(void) {
   char buf[16];
@@ -27,28 +28,38 @@ int main(int argc, char **argv) {
   fw_options();
   if (argc == 2 && !strcmp(argv[1], "json"))
     return live_json(0);
-  if (argc == 4 && !strcmp(argv[1], "set")) {
-    for (int i = 0; i < option_count; i++) {
-      FwOption *o = options_fw + i;
-      char name[280], val[128];
-      snprintf(name, sizeof name, "%.95s/%.159s", o->provider, o->key);
-      if (strcmp(name, argv[2]) || !o->editable)
-        continue;
-      for (int j = 0; fw_choice(o, j, val); j++)
-        if (!strcmp(argv[3], val)) {
-          printf("%s  %s -> %s\n", name, o->value, val);
-          if (!confirm())
-            return 2;
-          if (!fw_set(o, j))
-            return puts("Could not verify. Check firmware before retrying."), 1;
-          return puts("Verified. Restart may be required."), 0;
-        }
+  if (argc >= 4 && !(argc % 2) && !strcmp(argv[1], "set")) {
+    for (int a = 2; a < argc; a += 2) {
+      int old = planned;
+      for (int i = 0; i < option_count; i++) {
+        FwOption *o = options_fw + i;
+        char key[280], val[128];
+        snprintf(key, sizeof key, "%.95s/%.159s", o->provider, o->key);
+        if (strcmp(key, argv[a]))
+          continue;
+        for (int j = 0; fw_choice(o, j, val); j++)
+          if (!strcmp(argv[a + 1], val)) {
+            fw_stage(o, j);
+            break;
+          }
+        break;
+      }
+      if (planned == old)
+        return puts("Unavailable, unchanged, duplicate or over 16 changes."), 1;
+      printf("%s  %s -> %s\n", argv[a], fw_queue[old].before.value,
+             fw_queue[old].after);
     }
-    return puts("Setting or value unavailable."), 1;
+    puts("Writes in order. No rollback. Memory changes can prevent startup.");
+    if (!confirm())
+      return 2;
+    char msg[200];
+    int ok = fw_apply_plan(msg, sizeof msg);
+    puts(msg);
+    return !ok;
   }
   if (argc != 1)
     return puts("rebit-bios [json | preboot | setup | cancel | set "
-                "PROVIDER/KEY VALUE]"),
+                "PROVIDER/KEY VALUE ...]"),
            2;
   unsigned char secure;
   printf("Firmware setup   %s\n", setup < 0 ? "Manual entry"

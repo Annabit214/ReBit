@@ -38,18 +38,20 @@ int main(int argc, char **argv) {
   }
   struct flashrom_programmer *prog = NULL;
   struct flashrom_flashctx *chip = NULL;
-  int ok = 0;
+  int ok = 0, failure = 7;
   flashrom_set_log_callback(report);
   if (flashrom_init(1))
     return 1;
   if (flashrom_programmer_init(&prog, "internal", NULL))
     goto done;
+  failure = 8;
 // v1 is the API that allocates an opaque context for a unique chip.
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
   if (flashrom_flash_probe(&chip, prog, NULL))
     goto stop;
 #pragma GCC diagnostic pop
+  failure = 9;
   size_t n = flashrom_flash_getsize(chip);
   if (n && n <= 64u * 1024 * 1024) {
     unsigned char *a = malloc(n), *b = malloc(n);
@@ -71,7 +73,11 @@ stop:
 done:
   flashrom_shutdown();
   if (!ok)
-    fprintf(stderr, "No verified full read. Check chipset access or use an "
-                    "extracted vendor image.\n");
-  return !ok;
+    fputs(failure == 7
+              ? "Internal SPI access unavailable. No programmer started.\n"
+          : failure == 8
+              ? "No unique supported flash chip detected.\n"
+              : "Could not obtain and save two matching nonblank reads.\n",
+          stderr);
+  return ok ? 0 : failure;
 }

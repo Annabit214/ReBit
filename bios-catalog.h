@@ -5,6 +5,7 @@ static pid_t probe_pid;
 static char probe_status[150];
 typedef struct {
   char kind;
+  int open, items;
   char *name, *menu, *info, *value;
 } CatalogRow;
 static CatalogRow *catalog;
@@ -15,30 +16,149 @@ static char preboot_status[96], preboot_summary[160];
 static int values_tab(void) { return btab == IMAGE_TAB || btab == PREBOOT_TAB; }
 static int browsing(void) { return values_tab() || btab == TRUNCATED; }
 static int cat_rows(void) { return (wh - 230) / row_height(); }
+static int cat_total, cat_other, cat_uefi, cat_meta;
+static char comparison[135];
+static const char *cat_origin(CatalogRow *r) {
+  if (r->kind == 'U' || r->kind == 'P')
+    return "Preboot";
+  if (r->kind == 'L' || !strcmp(r->menu, "UEFI metadata"))
+    return "System";
+  return cat_source;
+}
+static int cat_cmp(const void *aa, const void *bb) {
+  CatalogRow *a = (CatalogRow *)aa, *b = (CatalogRow *)bb;
+  if (a->kind != b->kind)
+    return b->kind - a->kind;
+  int m = strcmp(a->menu, b->menu);
+  return m ? m : strcmp(a->name, b->name);
+}
+static const char *question(const char *p) {
+  for (; *p; p++)
+    if (*p == 'Q' && strspn(p + 1, "0123456789ABCDEF") == 4 &&
+        !strncmp(p + 5, "  /  ", 5))
+      return p;
+  return NULL;
+}
+// Count matching rows once each, excluding reference-derived preboot records.
+static void cat_compare(void) {
+  int total = 0, matched = 0, pre = 0;
+  *comparison = 0;
+  for (int i = 0; i < cat_count; i++) {
+    CatalogRow *r = catalog + i;
+    if (r->kind != 'I')
+      continue;
+    total++;
+    const char *q = question(r->info);
+    if (!q)
+      continue;
+    CatalogRow key = *r;
+    key.kind = 'P';
+    CatalogRow *found =
+        bsearch(&key, catalog, cat_count, sizeof *catalog, cat_cmp);
+    if (!found)
+      continue;
+    while (found > catalog && !cat_cmp(&key, found - 1))
+      found--;
+    for (; found < catalog + cat_count && !cat_cmp(&key, found); found++) {
+      const char *p = question(found->info);
+      if (!found->items && p && !strncmp(q, p, 5) &&
+          !strstr(found->info, "MSI reference map")) {
+        matched++;
+        found->items = 1;
+        break;
+      }
+    }
+  }
+  for (int i = 0; i < cat_count; i++) {
+    pre +=
+        catalog[i].kind == 'P' && !strstr(catalog[i].info, "MSI reference map");
+    catalog[i].items = 0;
+  }
+  if (total && pre)
+    snprintf(comparison, sizeof comparison,
+             "%d / %d image rows match preboot by menu, name and ID. Unmatched "
+             "can be inactive.",
+             matched, total);
+}
 static void cat_move(int delta) {
   cat_pos = clamp(cat_pos + delta, 0, cat_hits ? cat_hits - 1 : 0);
+  if (cat_hits && results[cat_pos] < 0)
+    cat_detail = 0;
   cat_top = clamp(cat_top, cat_pos - cat_rows() + 1, cat_pos);
 }
 static void cat_filter(void) {
-  cat_detail = 0;
-  cat_known = 0;
-  cat_hits = cat_top = cat_pos = 0;
+  cat_detail = cat_known = cat_total = cat_hits = cat_top = cat_pos = 0;
+  cat_uefi = cat_meta = cat_other = 0;
+  int group = -1;
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
-    if ((r->kind == 'T'   ? TRUNCATED
-         : r->kind == 'P' ? PREBOOT_TAB
-                          : IMAGE_TAB) != btab)
+    if ((r->kind == 'T' || r->kind == 'U' ? TRUNCATED
+         : r->kind == 'P'                 ? PREBOOT_TAB
+                                          : IMAGE_TAB) != btab)
       continue;
+    if (group < 0 || catalog[group].kind != r->kind ||
+        strcmp(catalog[group].menu, r->menu)) {
+      group = i;
+      r->items = 0;
+    }
     int known = strcmp(r->value, "Unknown") != 0;
     if (!known && cat_known_only && values_tab())
       continue;
-    if (!*cat_query || strcasestr(r->value, cat_query) ||
-        strcasestr(r->name, cat_query) || strcasestr(r->menu, cat_query) ||
-        strcasestr(r->info, cat_query)) {
+    if (*cat_query && !strcasestr(r->value, cat_query) &&
+        !strcasestr(r->menu, cat_query) && !strcasestr(r->name, cat_query) &&
+        !strcasestr(r->info, cat_query))
+      continue;
+    if (!catalog[group].items++)
+      results[cat_hits++] = -group - 1;
+    if (catalog[group].open || *cat_query || cat_known_only)
       results[cat_hits++] = i;
-      cat_known += known;
-    }
+    cat_total++;
+    cat_known += known;
+    if (r->kind == 'U')
+      cat_uefi++;
+    else if (!strcmp(r->menu, "UEFI metadata"))
+      cat_meta++;
+    else
+      cat_other++;
   }
+}
+static void cat_enter(void) {
+  if (!cat_hits)
+    return;
+  int i = results[cat_pos];
+  if (i >= 0) {
+    cat_detail = !cat_detail;
+    return;
+  }
+  if (*cat_query || cat_known_only) {
+    cat_move(1);
+    cat_detail = 1;
+    return;
+  }
+  int pos = cat_pos, top = cat_top;
+  catalog[-1 - i].open ^= 1;
+  cat_filter();
+  cat_top = top;
+  cat_move(pos);
+}
+static const char *cat_hint(CatalogRow *r) {
+  if (strcasestr(r->name, "XMP"))
+    return "Memory profile for speed and timings. Inactive selectors can "
+           "coexist. See Tune.";
+  if (strcasestr(r->name, "fan"))
+    return "Fan control depends on sensor and mode. Voltage and PWM duty are "
+           "different.";
+  if (!strcmp(r->menu, "UEFI metadata"))
+    return "Variable inventory only. This record describes storage, not an "
+           "editable setting.";
+  if (r->kind == 'T' || r->kind == 'U')
+    return "Extra firmware record. May describe a menu, action or "
+           "vendor-specific data.";
+  if (!strcmp(r->value, "Unknown"))
+    return "No verified reading. A listed choice does not establish the "
+           "current value.";
+  return "Captured reading. Firmware may ignore it when a parent option is "
+         "disabled.";
 }
 static void cat_add(char kind, const char *name, const char *menu,
                     const char *info, const char *value) {
@@ -46,7 +166,7 @@ static void cat_add(char kind, const char *name, const char *menu,
     cat_partial = 1;
     return;
   }
-  CatalogRow r = {kind, strdup(name), strdup(menu), strdup(info),
+  CatalogRow r = {kind,         0, 0, strdup(name), strdup(menu), strdup(info),
                   strdup(value)};
   if (!r.name || !r.menu || !r.info || !r.value) {
     free(r.name);
@@ -69,7 +189,7 @@ static void cat_load(void) {
   if (!catalog)
     catalog = calloc(36864, sizeof *catalog);
   if (!results)
-    results = calloc(36864, sizeof *results);
+    results = calloc(73728, sizeof *results);
   strcpy(preboot_status, "Reader unavailable");
   *preboot_summary = 0;
   strcpy(cat_source, "Reader unavailable");
@@ -114,7 +234,7 @@ static void cat_load(void) {
           continue;
         }
         cat_add(!strcmp(group, "preboot")         ? 'P'
-                : !strcmp(group, "preboot-other") ? 'T'
+                : !strcmp(group, "preboot-other") ? 'U'
                 : !strcmp(group, "other")         ? 'T'
                 : !strcmp(group, "live")          ? 'L'
                                                   : 'I',
@@ -124,6 +244,9 @@ static void cat_load(void) {
   }
   if (root)
     json_object_put(root);
+  if (cat_count)
+    qsort(catalog, cat_count, sizeof *catalog, cat_cmp);
+  cat_compare();
   cat_query[0] = 0;
   cat_filter();
 }
@@ -158,6 +281,9 @@ static void probe_end(int status) {
          : code == 3 ? "Dump saved. No readable forms. Prior list retained."
          : code == 4 ? "Desktop only. Portable hardware detected."
          : code == 6 ? "Chip contents changed. Prior dump kept."
+         : code == 7 ? "SPI access unavailable. Programmer failed to start."
+         : code == 8 ? "No unique supported flash chip detected."
+         : code == 9 ? "Could not save two matching nonblank reads."
          : code == 5 ? "Another chip read is in progress."
                      : "Chip unavailable. Live readings kept.");
   if (!code) {
@@ -168,14 +294,16 @@ static void probe_end(int status) {
 static void cat_draw(void) {
   int x = wx + 16, w = ww - 32, y = wy + 102;
   char buf[210];
-  snprintf(buf, sizeof buf, "%s   /   %d%s", cat_source, cat_hits,
+  snprintf(buf, sizeof buf,
+           "%d records   /   %d preboot   /   %d metadata   /   %d other%s",
+           cat_total, cat_uefi, cat_meta, cat_other,
            cat_partial ? " (limit)" : "");
   if (values_tab()) {
     snprintf(buf, sizeof buf, "%s   /   %d of %d known%s",
              btab == PREBOOT_TAB ? preboot_status : cat_source, cat_known,
-             cat_hits, cat_partial ? " (limit)" : "");
+             cat_total, cat_partial ? " (limit)" : "");
     if (w < 730)
-      snprintf(buf, sizeof buf, "%d of %d known", cat_known, cat_hits);
+      snprintf(buf, sizeof buf, "%d of %d known", cat_known, cat_total);
     fw_button(x + w - 380, y - 2, 126,
               cat_known_only ? "Show all" : "Known only", 1, cat_known_only);
   }
@@ -191,9 +319,13 @@ static void cat_draw(void) {
     fit(x + 14, y + 8, w - 28, r->name, mint, fw_font());
     snprintf(buf, sizeof buf, "%s   /   %s", r->value, r->menu);
     fit(x + 14, y + 38, w - 28, buf, mint, 15);
+    fit(x + 14, y + 68, w - 28, cat_hint(r), 0xffcf99, 15);
     const char *p = r->info;
+    const char *help = strstr(p, "  Help: ");
+    if (help)
+      p = help + 2;
     int limit = (w - 40) / 10;
-    for (int top = y + 72; *p && top < wy + wh - 126; top += 23) {
+    for (int top = y + 99; *p && top < wy + wh - 126; top += 23) {
       size_t take = strlen(p);
       if (take > (size_t)limit) {
         take = limit;
@@ -215,13 +347,29 @@ static void cat_draw(void) {
   }
   for (int i = 0; !cat_detail && i < cat_rows() && i + cat_top < cat_hits;
        i++) {
-    CatalogRow *r = catalog + results[i + cat_top];
-    if (r->kind != 'T')
-      snprintf(buf, sizeof buf, "%s    /    %s", r->value, r->menu);
-    else
-      snprintf(buf, sizeof buf, "%s", r->menu);
-    fw_row(wy + 139 + i * row_height(), i, r->name, buf,
-           i + cat_top == cat_pos);
+    int n = results[i + cat_top], top = wy + 139 + i * row_height(),
+        active = i + cat_top == cat_pos;
+    CatalogRow *r = catalog + (n < 0 ? -1 - n : n);
+    int hover = inside(x, top, w, row_height() - 3);
+    if (n < 0) {
+      roundbox(x, top, w, row_height() - 3, 6,
+               active || hover ? 0x245266 : 0x1b354b);
+      text(x + 14, top + 5, r->open || *cat_query || cat_known_only ? "-" : "+",
+           17, mint, 0);
+      fit(x + 40, top + 5, w * 57 / 100 - 48, r->menu, ink, fw_font());
+      fit(x + w * 57 / 100, top + 6, w * 43 / 100 - 80, cat_origin(r), dim, 14);
+      snprintf(buf, sizeof buf, "%d", r->items);
+      text(x + w - 40, top + 6, buf, 15, mint, 1);
+    } else {
+      if (active || hover)
+        roundbox(x + 24, top, w - 24, row_height() - 3, 5, 0x21475a);
+      box(x + 18, top, 2, row_height(), 0x305068);
+      fit(x + 42, top + 5, w * 64 / 100 - 50, r->name, ink, fw_font());
+      fit(x + w * 64 / 100, top + 5, w * 36 / 100 - 42,
+          values_tab() ? r->value : "View record",
+          strcmp(r->value, "Unknown") ? mint : dim, fw_font());
+      text(x + w - 22, top + 5, ">", 16, mint, 0);
+    }
   }
   if (!cat_hits && btab == PREBOOT_TAB) {
     fit(x + 8, y + 54, w - 16,
@@ -249,7 +397,15 @@ static void cat_draw(void) {
     }
   }
   y = wy + wh - 87;
-  if (cat_hits) {
+  if (cat_hits && results[cat_pos] < 0) {
+    fit(x + 4, y + 2, w - 264, "Open a group or type to search all records.",
+        dim, 14);
+    fw_button(x + w - 253, y, 90,
+              *cat_query || cat_known_only          ? "First"
+              : catalog[-1 - results[cat_pos]].open ? "Close"
+                                                    : "Open",
+              1, 0);
+  } else if (cat_hits) {
     CatalogRow *r = catalog + results[cat_pos];
     const char *choices = strstr(r->info, "  |  ");
     fit(x + 4, y + 2, w - 264, choices ? choices + 5 : r->info, ink, 14);

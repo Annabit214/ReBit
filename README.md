@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.2 update notes](UPDATE-1.2.md)
+[ReBit 1.3 update notes](UPDATE-1.3.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -35,12 +35,14 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 ![Preboot settings in the QEMU UEFI VM](preboot.png)
 
+- Open a menu with a click or Enter. Select an indented setting for help. Type to search across groups. Esc returns to the list or clears the search. Truncated counts records, including metadata and duplicates.
 - **Values** runs `rebit-bios json` automatically on open and refresh. Search the current PC's readings and use **Known only** to hide missing values. **Read chip** runs an optional desktop flash read after confirmation. Save work first. Avoid laptops and shared flash controllers. **Truncated** lists other records and live metadata. Both views are read-only. See [inspection commands, chip-read precautions and optional MSI reference](FIRMWARE.md#read-only-image-inspection).
 
 - **Overview** shows the board, firmware version and date, processor, usable memory, boot mode, Secure Boot and TPM detection. Firmware-provided values may be missing. Use the cog for large or standard text. Left and Right switch tabs.
 - **Monitor** reads available temperatures and fan speeds every three seconds while focused. Use the mouse wheel or Up and Down to scroll. Numbered channels retain their sensor numbers when the board gives no location.
 - **Boot** lists ordered entries, the current boot and any one-time selection. Move an entry up or down and choose **Apply order**. **Reset order** discards staged changes. **Boot next** schedules a single boot. **Clear next** removes the override. **Set wait** changes the UEFI boot manager timeout to 0–60 seconds on supported firmware. This is separate from the GRUB menu timeout.
-- **Advanced** lists options exposed through Linux firmware attributes. Select a row and use Previous or Next to preview an available value. Apply requires typed confirmation. Unsupported types, restricted options and settings with detected dependencies remain read-only. A blank list means no readable settings were found through this interface.
+- **Tune** shows a memory profile picker and a four-point CPU fan curve. Check the source label. Example drafts and manual plans require the motherboard setup screen. **Review** shows queued changes. Remove individual items or clear the queue. Firmware writes run sequentially and can partially succeed.
+- **Advanced** lists options exposed through Linux firmware attributes. Select a row and use Previous or Next to preview an available value. Choose Stage, then Review and Apply. Type UEFI to confirm. Unsupported types, restricted options and settings with detected dependencies remain read-only. A blank list means no readable settings were found through this interface.
 - **Setup** requests entry into the motherboard's own menus on the next restart if supported. Type `UEFI` to confirm. Save work, then use Reboot. Some boards open a picker first. Select **EFI Firmware Setup** if offered. You can cancel the request before restarting. If unavailable, press the board's setup key at power-on. On the Gigabyte B550 Gaming X V2 this is Delete.
 - Firmware changes can affect boot and disk unlock. Keep recovery keys available. ReBit checks settings again before writing and reads the result back. Firmware may reject changes or require a restart. Inspect the native menus before retrying an unverified change.
 - Run `rebit-bios` for details and available choices. Use `rebit-bios setup`, `rebit-bios cancel` or `rebit-bios set 'PROVIDER/KEY' 'VALUE'` with an exact entry from the report. Root commands `efibootmgr -n ID`, `efibootmgr -N`, `efibootmgr -t SECONDS` and `efibootmgr -o ID,ID,...` write immediately. Use four-digit hexadecimal IDs and preserve every entry when reordering.

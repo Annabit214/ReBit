@@ -3,6 +3,7 @@
 #define _GNU_SOURCE
 #define FW_SYS "."
 #include "firmware.h"
+#include "fw-plan.h"
 #include <assert.h>
 static void put(const char *path, const void *data, size_t length) {
   FILE *f = fopen(path, "wb");
@@ -52,9 +53,30 @@ int main(void) {
   assert(!fw_set(options_fw, 1));
   fw_options();
   assert(!strcmp(options_fw->value, "max"));
+  char msg[200], check[128];
+  assert(fw_stage(options_fw, 0) && fw_stage(options_fw, 0) && planned == 1);
+  assert(!system("cp -r class/firmware-attributes/mock/attributes/Panel "
+                 "class/firmware-attributes/mock/attributes/Test"));
+  FwOption second = *options_fw;
+  strcpy(second.key, "Test");
+  assert(fw_option_read(&second, 0) && fw_stage(&second, 0) && planned == 2);
+  const char *other =
+      "class/firmware-attributes/mock/attributes/Test/current_value";
+  put(other, "new", 3);
+  assert(!fw_apply_plan(msg, sizeof msg) && planned == 2);
+  assert(fw_prop(options_fw, "current_value", check, sizeof check) &&
+         !strcmp(check, "max"));
+  put(other, "max", 3);
+  put(lock, "1", 1);
+  assert(!fw_apply_plan(msg, sizeof msg));
+  put(lock, "0", 1);
+  assert(fw_apply_plan(msg, sizeof msg) && !planned);
+  assert(fw_prop(&second, "current_value", check, sizeof check) &&
+         !strcmp(check, "low"));
   FIELD("dell_modifier", "dependent setting");
   fw_options();
-  assert(!options_fw[0].editable);
+  assert(option_count == 2 &&
+         (!options_fw[0].editable || !options_fw[1].editable));
   assert(!system("rm -r firmware class"));
   assert(!chdir("/") && !rmdir(tmp));
   puts("Firmware checks passed");

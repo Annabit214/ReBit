@@ -67,7 +67,7 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.2   /   Command guide
+ReBit 1.3   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits

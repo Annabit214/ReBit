@@ -6,7 +6,7 @@ for field in bios_vendor bios_version bios_date board_vendor board_name board_ve
     cat "/sys/class/dmi/id/$field" 2>/dev/null || echo unknown
 done
 /bin/rebit-firmware
-echo "rebit-bios setup | cancel | set PROVIDER/KEY VALUE"
+echo "rebit-bios preboot | json | inspect chip | setup | cancel | set PROVIDER/KEY VALUE ..."
 if [ ! -d /sys/firmware/efi/efivars ]; then
     echo 'Legacy boot. Start in UEFI mode for boot variables.'
     exit 1

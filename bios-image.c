@@ -276,6 +276,12 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       snprintf(name, sizeof name, "String #%u", u16(q + 2));
     snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
              section, offset, pos);
+    char help[240] = {0};
+    if (u16(q + 4))
+      label(u16(q + 4), help, sizeof help);
+    if (*help && strcmp(help, name) && !strchr(help, '|'))
+      snprintf(info + strlen(info), sizeof info - strlen(info), "  Help: %s",
+               help);
     uint64_t current = 0;
     int matched = 0, have = 0;
     if (supported && !vendor_scope) {

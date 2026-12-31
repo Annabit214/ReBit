@@ -42,3 +42,14 @@
 
 - Extract E7C51AMS.130 from [MSI's MS-7C51 v1.30 archive](https://download.msi.com/bos_exe/mb/7C51v13.zip) to `dist/E7C51AMS.130` before building. The build checks the exact hash and includes a labeled reference index, loaded automatically only for an exact supported DMI match. No ROM is copied to the live system. Omit the file for a generic build.
 - Run `docker run --rm -v "$PWD:/src:ro" rebit-builder sh test-image.sh` after building. The tests use fixtures and optionally the local MSI reference.
+
+## Tuning and review
+
+- **Tune** can use a unique writable XMP or A-XMP enumeration. A saved profile may require a restart and can prevent startup. Check the motherboard recovery procedure before changing memory settings.
+- **CPU Fan1** driver mode requires four temperatures in C and four writable enumerated fan duties in percent from one provider with the exact displayed names in [the test fixture](test-vm-firmware.sh). Raise speed at fixed thresholds, hottest first. The driver must accept and report each value. Driver readback cannot verify RPM, thermals or stability after reboot.
+- **Manual plan** means use motherboard setup. The example curve is illustrative. Stored PWM drafts require a reported PWM mode and four plausible points. No raw EFI, SPI, voltage or fan controller writes. No confirmed MSI driver for this board. Use **Setup** to request firmware setup on restart if available. Record plans before reboot since the queue lives in RAM.
+- **Review** accepts up to 16 driver changes. Remove manual plans before applying driver changes. Review all rows before confirming. Check setup if any write fails. No automatic rollback. Boot entries and setup requests retain their separate confirmations.
+- **Terminal** lists actual driver keys with `rebit-bios`. Use `rebit-bios set 'provider/key' 'value' 'provider/other' 'value'` to review multiple exact choices before typing UEFI. Unsupported choices, duplicate keys and unchanged values cancel the command.
+- **Comparison** appears under Values when image and native preboot questions both exist. Exact menu, name and question ID matches count once per image question. Renaming, conditional menus, firmware initialization, scan limits and missing packages can reduce the count. An unmatched question does not prove missing functionality.
+- **Chip inspection** reports internal programmer initialization (7), unique chip detection (8) or verified read/save (9) failures. The separate UEFI snapshot never probes the chip.
+- **VM only** run `sh test-vm-firmware.sh` after a normal build. Boot `dist/tests/driver/ReBit.iso` only in disposable QEMU. Use Tune to stage Profile 1 and raise P1 from 40% to 50%. Cancel once, then apply. Reopen Tune to check both. This file-backed fixture is separate from the flashable release.
