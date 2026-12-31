@@ -234,6 +234,13 @@ static void bios_draw(void) {
     fw_button(wx + ww - 129, wy + 55, 110, pill, 1, review_count() > 0);
   }
   box(wx + 16, wy + 94, ww - 32, 1, 0x24374a);
+  if (btab == REPORTS) {
+    report_view(NULL);
+    fit(wx + 20, wy + wh - 39, ww - 40, report_status, dim, 14);
+    wx -= side;
+    ww += side;
+    return;
+  }
   if (btab == OVERVIEW)
     home_view(1);
   else if (btab == BOOT_LIST)

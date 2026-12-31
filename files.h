@@ -60,6 +60,18 @@ static void do_command(int id);
 static void file_overlay(void);
 static void fit(int, int, int, const char *, unsigned, int);
 static int prompt, menu, picking;
+enum { PICK_DOC = 1, PICK_TERM, PICK_REPORT, PICK_COMPARE };
+static void compare_report(const char *);
+static void finish_export(int saved);
+static char *export_data;
+static size_t export_length;
+static const char *export_name;
+static void clear_export(void) {
+  free(export_data);
+  export_data = NULL;
+  export_length = 0;
+  picking = 0;
+}
 enum {
   OPEN_ITEM = 60,
   COPY_ITEM,
@@ -451,7 +463,9 @@ static void open_item(int i) {
   }
   struct entry *e = &items[i];
   if (!e->folder) {
-    if (picking)
+    if (picking == PICK_COMPARE)
+      compare_report(e->name);
+    else if (picking)
       strcpy(note, "Choose a folder, then Save here.");
     else
       open_editor(e->name);
@@ -504,7 +518,7 @@ static int file_hit(void) {
   int x = mx - wx, y = my - wy, s = sidebar();
   if (picking && y >= wh - 34) {
     if (x >= ww - 121)
-      return PICK_HERE;
+      return picking == PICK_COMPARE ? OPEN_ITEM : PICK_HERE;
     if (x >= ww - 209)
       return PICK_CANCEL;
     return -1;
@@ -540,6 +554,10 @@ static int matches(const char *buf, int n, const char *seq) {
   return n == (int)strlen(seq) && !memcmp(buf, seq, n);
 }
 static void file_key(char *buf, int n) {
+  if (picking >= PICK_TERM && n == 1 && buf[0] == 27) {
+    finish_export(0);
+    return;
+  }
   if (matches(buf, n, "\033[3~")) {
     do_command(DELETE_ITEM);
     return;
@@ -791,14 +809,21 @@ static void file_draw(void) {
   box(wx + 2, bottom - 30, ww - 4, 26, panel);
   if (picking) {
     fit(wx + 12, bottom - 29, ww - 228,
-        *note        ? note
-        : writable() ? "Save As  /  Choose folder"
-                     : "Save As  /  Enable writes first",
+        *note                     ? note
+        : picking == PICK_COMPARE ? "Open your previous ReBit BIOS report"
+        : picking >= PICK_TERM && !writable()
+            ? "Select a data drive and allow writes"
+        : picking == PICK_TERM   ? "Export terminal history and screen"
+        : picking == PICK_REPORT ? "Save BIOS report to this folder"
+        : writable()             ? "Save As  /  Choose folder"
+                                 : "Save As  /  Enable writes first",
         ink, 13);
     text(right - 165, bottom - 29, "Cancel", 14, ink, 1);
     roundbox(right - 120, bottom - 31, 110, 27, 5,
-             writable() ? mint : 0x384860);
-    text(right - 65, bottom - 29, "Save here", 14, writable() ? bg : dim, 1);
+             picking == PICK_COMPARE || writable() ? mint : 0x384860);
+    text(right - 65, bottom - 29,
+         picking == PICK_COMPARE ? "Open" : "Save here", 14,
+         picking == PICK_COMPARE || writable() ? bg : dim, 1);
     return;
   }
   snprintf(buf, sizeof buf, "%d items    /    %s    /    %s%s", total(),

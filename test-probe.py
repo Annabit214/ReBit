@@ -49,7 +49,8 @@ with tempfile.TemporaryDirectory() as work:
     scan = root / "decode"
     subprocess.run(["gcc", "bios-image.c", "-llzma", "-o", scan], check=True)
     script = root / "probe"
-    script.write_text(Path("rebit-probe").read_text().replace("/run/preboot-index", str(root / "index")))
+    script.write_text(Path("rebit-probe").read_text().replace("/run/preboot-index", str(root / "index")).replace(
+        "/bin/rebit-bios stats", "echo 'Fixture stats'"))
 
     def probe(data, *args):
         temp = root / "capture"
@@ -65,3 +66,21 @@ with tempfile.TemporaryDirectory() as work:
     report = probe(capture(1, 0, 62), "compare", root / "baseline")
     assert "Q0063 Pump PWM 55 -> 62" in report and "1 changed" in report, report
     print("Independent EXPO visibility, missing data and fan comparison passed")
+
+    full = root / "before.txt"
+    full.write_text(probe(base, "report"))
+    original = full.read_text()
+    assert "Fixture stats" in original and "# End readings 3" in original
+    after = capture(1, 1, 60)
+    changes = probe(after, "compare", full)
+    assert "55 -> 60" in changes and "Off -> Preset" in changes
+    assert "0 changed" in probe(base, "compare", full)
+    for invalid in [original.replace("# System ", "# System Other model "),
+                    original.split("# End readings")[0], "wrong file"]:
+        full.write_text(invalid)
+        try:
+            probe(base, "compare", full)
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError("Invalid report accepted")
+    print("Full report round-trip, changes and rejection tests passed")

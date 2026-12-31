@@ -34,6 +34,11 @@ enum {
   B_DDOWN,
   B_DUP,
   B_XLOOKUP,
+  B_RUN,
+  B_COMPARE,
+  B_SAVE_REPORT,
+  B_RPREV,
+  B_RNEXT,
   B_POINT = 11040,
   B_TAB = 11050,
   B_CURVE = 11070,
@@ -68,6 +73,7 @@ enum {
   IMAGE_TAB,
   PREBOOT_TAB,
   TRUNCATED,
+  REPORTS,
   REVIEW,
   SETUP,
   TAB_COUNT
@@ -179,6 +185,7 @@ static void fw_button(int, int, int, const char *, int, int);
 static int bios_allowed(int);
 static int fw_rows(void);
 #include "bios-tune.h"
+#include "reports.h"
 static void bios_load(void) {
   bsel = btop = bconfirm = 0;
   bios_field("bios_vendor", vendor, sizeof vendor);
@@ -206,6 +213,8 @@ static int fw_rows(void) {
   return btab == MONITOR ? 2 * ((wh - 222) / 78) : (wh - 228) / row_height();
 }
 static void fw_scroll(int delta) {
+  if (btab == REPORTS)
+    report_top = clamp(report_top + delta, 0, REPORT_LIMIT);
   if (btab == REVIEW)
     review_scroll(delta);
   if (browsing())
@@ -341,6 +350,19 @@ static void bios_action(int id) {
       bios_commit();
     return;
   }
+  if (btab == REPORTS && id >= B_RUN && id <= B_RNEXT) {
+    if (id == B_RUN)
+      run_report();
+    if (id == B_COMPARE && report_text) {
+      clear_export();
+      pick_file(PICK_COMPARE, NULL);
+    }
+    if (id == B_SAVE_REPORT && report_text)
+      save_report();
+    if (id == B_RPREV || id == B_RNEXT)
+      fw_scroll((id == B_RPREV ? -1 : 1) * report_rows());
+    return;
+  }
   if (id == B_XLOOKUP) {
     btab = PREBOOT_TAB;
     cat_known_only = 0;
@@ -358,6 +380,8 @@ static void bios_action(int id) {
   }
   if (id >= B_TAB && id < B_TAB + TAB_COUNT) {
     btab = id - B_TAB;
+    if (btab == REPORTS && !report_text)
+      run_report();
     cat_known_only = 0;
     if (browsing()) {
       cat_query[0] = 0;
@@ -464,6 +488,11 @@ static int content_hit(void) {
   }
   if (btab != REVIEW && inside(wx + ww - 129, wy + 55, 110, 31))
     return B_TAB + REVIEW;
+  if (btab == REPORTS) {
+    int id = -1;
+    report_view(&id);
+    return id;
+  }
   if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
   if (btab != PREBOOT_TAB && (btab == OVERVIEW || browsing()) && y >= wh - 42 &&
@@ -543,6 +572,11 @@ static void bios_key(char *buf, int n) {
     if (n > 3 && buf[0] == 27 && buf[1] == '[' && strchr("ABCD", buf[2])) {
       bios_key(buf, 3);
       bios_key(buf + 3, n - 3);
+      return;
+    }
+    if (btab == REPORTS &&
+        (matches(buf, n, "\033[5~") || matches(buf, n, "\033[6~"))) {
+      bios_action(buf[2] == '5' ? B_RPREV : B_RNEXT);
       return;
     }
     if (browsing() && n == 1 &&

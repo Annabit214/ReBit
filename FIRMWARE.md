@@ -45,6 +45,15 @@
 
 ## Comparing two boots
 
+1. Start the normal UEFI Desktop and open **BIOS → Reports**. It runs the read-only probe automatically. **Run probe** rebuilds the report from this boot's snapshot and clears the comparison. It does not reread the chip.
+2. Choose **Save report**. Select a separate data USB in File System, enable writes and choose **Save here**. Keep `ReBit-before.txt` or choose another unused name. Turn writing off and close File System before removing the drive. The flashed ReBit image is protected.
+3. Save a change in the actual firmware and reboot the same machine into ReBit. Changing one setting at a time makes related differences easier to identify.
+4. Choose **BIOS → Reports → Compare file**. Open the original report on the data USB. Comparison works with writes off. **Save report** now suggests `ReBit-after.txt` and includes the current readings and differences. Additional comparisons need unique filenames.
+5. Review the files before sharing. Reports include board and firmware identification when available, firmware statistics and tuning readings. There is no raw variable dump. Terminal output is exported separately.
+
+- Reports are capped at 4 MiB. Comparison checks reported board and BIOS fields, when present. Identical boards or missing fields can match across different PCs. Older 1.6 baselines lack that check. Use the same PC and firmware version.
+- The CLI equivalent for printing a full report is `rebit-bios probe report`.
+
 - Start the normal UEFI Desktop. Run `rebit-bios probe | less`. Look for the likely selector, its saved value and any fan rows flagged callback. No vendor image is required. Zero matches means no supported live questions were found.
 - GRUB can discover up to eight additional named setup, memory and cooling stores from the machine's own IFR declarations. Each is limited to 16 KiB for HII extraction. The decoder checks identity, size and field boundaries before reading values. The separate exact-board reference may fill gaps in the catalog. Reference rows never determine the probe result.
 - The probe checks common true, false, equality, list and negation expressions under suppress, gray and disable scopes. T means a restriction applies. Unknown expressions, missing values, dynamic options, missing strings or vendor code can leave the result ambiguous. Unlocked only means no supported lock was observed. A candidate is an inference about visibility, never permission to write.

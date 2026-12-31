@@ -2,12 +2,12 @@
 static const char *sections[] = {"Home",           "Sensors", "Boot options",
                                  "Board controls", "Memory",  "Cooling",
                                  "Stored values",  "Preboot", "Other records",
-                                 "Review",         "Setup"};
+                                 "Reports",        "Review",  "Setup"};
 static const char *titles[] = {
     "System overview",      "Sensor readings",  "Startup & boot order",
     "Motherboard settings", "Memory profiles",  "Fan control",
     "Stored settings",      "Preboot snapshot", "Other firmware records",
-    "Review changes",       "Firmware setup"};
+    "Probe reports",        "Review changes",   "Firmware setup"};
 static int nav_width(void) { return ww >= 900 ? 198 : ww >= 790 ? 164 : 54; }
 static void section_icon(int i, int x, int y, unsigned c, unsigned base) {
   switch (i) {
@@ -50,6 +50,11 @@ static void section_icon(int i, int x, int y, unsigned c, unsigned base) {
     for (int a = 0; a < 4; a++)
       roundbox(x + (int[]){3, 12, 9, 0}[a], y + (int[]){0, 3, 12, 9}[a], 6, 6,
                3, c);
+    break;
+  case REPORTS:
+    roundbox(x + 2, y, 15, 18, 2, c);
+    for (int j = 0; j < 3; j++)
+      box(x + 5, y + 4 + j * 4, 9, 2, base);
     break;
   case REVIEW:
     line(x, y + 9, x + 6, y + 15, c);

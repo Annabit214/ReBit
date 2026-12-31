@@ -467,7 +467,11 @@ static void file_overlay(void) {
     roundbox(x, y, 452, 204, 14, panel);
     text(x + 23, y + 15, command_name(prompt), 18, ink, 0);
     const char *msg =
-        prompt == DELETE_ITEM
+        prompt == SAVE_NAME && picking == PICK_TERM
+            ? "History may contain private text. Check before sharing."
+        : prompt == SAVE_NAME && picking == PICK_REPORT
+            ? "Includes board details and tuning values. Use a new name."
+        : prompt == DELETE_ITEM
             ? "Permanently remove this item? There is no undo."
         : prompt == PASTE_ITEM
             ? "Move contents only? Extra metadata may be lost."

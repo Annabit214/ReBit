@@ -97,6 +97,7 @@ enum {
   MAX,
   CLOSE,
   TITLE,
+  EXPORT_TERM,
   OK,
   CANCEL,
   TASK
@@ -367,6 +368,8 @@ static int hit(void) {
       return MIN;
     if (mx >= wx + ww - 160)
       return COG;
+    if (drives == TERM && mx >= wx + ww - 256)
+      return EXPORT_TERM;
     return TITLE;
   }
   for (int i = 0; i < 8; i++)
@@ -418,8 +421,11 @@ static void draw(void) {
                                           : "File System   /   Read only")
          : drives
              ? (armed ? "Disk Management   /   Writes on" : "Disk Management")
-             : "Terminal   /   root@rebit",
+         : ww < 520 ? "Terminal"
+                    : "Terminal   /   root@rebit",
          15, ink, 0);
+    if (drives == TERM)
+      fw_button(wx + ww - 255, wy + 5, 89, "Export", term != NULL, 0);
     gear(wx + ww - 140, wy + 20, drives == active && hit() == COG ? mint : dim);
     for (int i = 0; i < 3; i++) {
       int x = wx + ww - 100 + 40 * i, y = wy + 20;
@@ -525,7 +531,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  1.6\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  1.7\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -561,6 +567,10 @@ static void action(int id) {
     id = (!hidden && drives == app) ? MIN : app;
   }
   switch (id) {
+  case EXPORT_TERM:
+    if (term)
+      terminal_export();
+    break;
   case BIOS:
     if (!windows[BIOS].opened) {
       btab = OVERVIEW;
@@ -609,7 +619,7 @@ static void action(int id) {
       if (drives == FILES) {
         if (!close_browser())
           return;
-        picking = 0;
+        clear_export();
       }
       hide_app(drives, 1);
     }
@@ -712,7 +722,9 @@ static void key(char *buf, int n) {
       focus = focus == OK ? CANCEL : OK;
     else if (c == 13 && focus >= 0)
       action(focus);
-  } else if (n == 1 && c == 7)
+  } else if (!hidden && drives == TERM && matches(buf, n, "\033[24~"))
+    action(EXPORT_TERM);
+  else if (n == 1 && c == 7)
     action(drives ? TERM : DISK);
   else if (n == 1 && c == 20)
     action(TERM);

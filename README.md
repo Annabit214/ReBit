@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.6 update notes](UPDATE-1.6.md)
+[ReBit 1.7 update notes](UPDATE-1.7.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -29,6 +29,8 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Primary GPT and simple MBR layouts only. No extended MBR editing or overlapping moves. See [GParted source notes](UPSTREAM.md).
 
 ## BIOS and UEFI
+
+- Open **BIOS → Reports** to run the probe. Save a report before changing settings. After rebooting ReBit, choose **Compare file** and open the first report. **Save report** now includes the differences. See [comparing two boots](FIRMWARE.md#comparing-two-boots).
 
 - **Stored values**, **Preboot** and **Other records** open by topic, then original firmware menu. Type to search across groups. Topic matching uses English names. Unknown records stay accessible.
 - **Memory** shows module counts and speeds when SMBIOS supplies them. Run `rebit-bios probe | less` to inspect profile visibility and fan callbacks. See [comparing two boots](FIRMWARE.md#comparing-two-boots).
@@ -63,6 +65,8 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Example — `bootrec --export /tmp/scan.cmd /ScanOs`. Copy the job to writable media before shutdown. Check all drive letters again in recovery. Inspect the file and run it manually in a Windows recovery command prompt with the requested executable and findstr available. It asks for RUN before executing. Export does not run Windows repair software inside ReBit. See the [recovery roadmap](ROADMAP.md).
 
 ## Terminal tools
+
+- Click **Export** in the graphical terminal or press **F12**. Choose a writable folder in File System, then **Save here**. The UTF-8 file includes the screen and retained history at the moment of export, even when scrolled up. History is capped at 1,024 lines or 4 MiB of cells. Cleared lines, overwritten output and other consoles are unavailable. Check the file for sensitive text before sharing.
 
 - `rebit-help` lists common tasks. `busybox --list` shows the built-in commands. Use `lsblk -f`, `findmnt` and `blkid` to identify volumes.
 - `rebit-disk --help` shows the shared partition manager. Use `rebit-disk /dev/sdX` with the actual whole disk path to list rows. Add `--binary` before the device for MiB/GiB.

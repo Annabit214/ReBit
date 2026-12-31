@@ -30,13 +30,15 @@ static int new_document(void) {
   memset(&doc, 0, sizeof doc);
   doc.data = data;
   strcpy(doc.name, "Untitled.txt");
-  picking = 0;
+  if (picking == PICK_DOC)
+    picking = 0;
   return 1;
 }
 static void leave_editor(void) {
   free(doc.data);
   memset(&doc, 0, sizeof doc);
-  picking = 0;
+  if (picking == PICK_DOC)
+    picking = 0;
   hide_app(EDITOR, 1);
 }
 static void open_editor(const char *name) {
@@ -99,12 +101,15 @@ static void choose_destination(void) {
     return;
   if (!nvol)
     scan();
-  picking = 1;
+  clear_export();
+  picking = PICK_DOC;
   note[0] = 0;
   raise_app(FILES);
 }
 static void save_as(void) {
-  if (!picking || !writable() || !valid_name(input) || !editable()) {
+  int exporting = picking == PICK_TERM || picking == PICK_REPORT;
+  if (!writable() || !valid_name(input) ||
+      (exporting ? !export_data : picking != PICK_DOC || !editable())) {
     strcpy(reason, "Choose a valid name on a writable drive.");
     return;
   }
@@ -114,7 +119,9 @@ static void save_as(void) {
   int err = fd < 0 ? errno : 0;
   struct stat st;
   if (fd >= 0) {
-    if (all_bytes(fd, doc.data, doc.length) || fsync(fd))
+    if (all_bytes(fd, exporting ? export_data : doc.data,
+                  exporting ? export_length : (size_t)doc.length) ||
+        fsync(fd))
       err = errno;
     if (close(fd) && !err)
       err = errno;
@@ -130,6 +137,12 @@ static void save_as(void) {
     close(dir);
   if (err) {
     snprintf(reason, sizeof reason, "Save failed: %s", strerror(err));
+    return;
+  }
+  if (exporting) {
+    prompt = 0;
+    read_dir();
+    finish_export(1);
     return;
   }
   doc.st = st;
@@ -225,13 +238,18 @@ static void edit_action(int id) {
     place_cursor();
   if (id == EDIT_AS)
     choose_destination();
+  if (id == PICK_CANCEL && picking >= PICK_TERM) {
+    finish_export(0);
+    return;
+  }
   if (id == PICK_CANCEL) {
-    picking = 0;
+    if (picking == PICK_DOC)
+      picking = 0;
     raise_app(EDITOR);
   }
   if (id == PICK_HERE) {
     if (writable())
-      ask(SAVE_NAME, doc.name);
+      ask(SAVE_NAME, picking == PICK_DOC ? doc.name : export_name);
     else
       strcpy(note, "Select a drive and allow writes.");
   }
