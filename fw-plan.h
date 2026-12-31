@@ -25,9 +25,10 @@ static int fw_stage(FwOption *o, int pick) {
   return 1;
 }
 // Check the complete curve, including unchanged neighbours, before any write.
-// Changes must be ordered from hottest to coolest, preserving monotonic duty.
+// Lower thresholds coldest first. Raise duties hottest first. This preserves
+// the order of intermediate points even if a later write fails.
 static int curve_preflight(void) {
-  int last = 5;
+  int last = 5, first = 0;
   const char *provider = NULL;
   for (int i = 0; i < planned; i++) {
     FwOption *o = &fw_queue[i].before;
@@ -35,14 +36,21 @@ static int curve_preflight(void) {
       continue;
     int k = 0;
     char expected[64];
-    if (sscanf(o->name, "CPU Fan1 level %1d", &k) != 1 || k < 1 || k >= last)
-      return 0;
-    snprintf(expected, sizeof expected, "CPU Fan1 level %d Fan Speed", k);
-    if (strcmp(o->name, expected) ||
+    if (sscanf(o->name, "CPU Fan1 level %1d", &k) != 1 || k < 1 || k > 4 ||
         (provider && strcmp(provider, o->provider)))
       return 0;
+    snprintf(expected, sizeof expected, "CPU Fan1 level %d Fan Speed", k);
+    if (!strcmp(o->name, expected)) {
+      if (k >= last)
+        return 0;
+      last = k;
+    } else {
+      snprintf(expected, sizeof expected, "CPU Fan1 level %d Temperature", k);
+      if (strcmp(o->name, expected) || k <= first)
+        return 0;
+      first = k;
+    }
     provider = o->provider;
-    last = k;
   }
   if (!provider)
     return 1;
@@ -74,20 +82,21 @@ static int curve_preflight(void) {
       snprintf(expected, sizeof expected, "%d%s", n, j ? "%" : " C");
       if (strcmp(expected, o->value))
         return 0;
-      if (!j) {
-        temp = n;
-        continue;
-      }
-      speed = n;
+      int next = n;
       for (int i = 0; i < planned; i++)
         if (!strcmp(fw_queue[i].before.name, name)) {
           if (strcmp(o->key, fw_queue[i].before.key) ||
-              sscanf(fw_queue[i].after, "%3d", &speed) != 1 || speed <= n)
+              sscanf(fw_queue[i].after, "%3d", &next) != 1 ||
+              (j ? next <= n : next >= n))
             return 0;
-          snprintf(expected, sizeof expected, "%d%%", speed);
+          snprintf(expected, sizeof expected, "%d%s", next, j ? "%" : " C");
           if (strcmp(expected, fw_queue[i].after))
             return 0;
         }
+      if (j)
+        speed = next;
+      else
+        temp = next;
     }
     if (temp < 10 || temp > 95 || temp <= prev_temp || speed < 1 ||
         speed > 100 || speed < prev_duty)

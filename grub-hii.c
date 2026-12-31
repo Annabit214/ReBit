@@ -34,6 +34,7 @@ static const struct rb_guid hii_guid = {
 #define TOO_SMALL ((1UL << 63) | 5UL)
 #include "grub-route.h"
 #include "grub-forms.h"
+#include "grub-guide.h"
 static char *snapshot(size_t *length) {
   struct hii_database *db = grub_efi_locate_protocol(&hii_guid, NULL);
   size_t need = 0;
@@ -98,11 +99,13 @@ static char *snapshot(size_t *length) {
 static struct proc_entry entry = {NULL, NULL, "rebit-hii", snapshot};
 void grub_mod_init(void *mod) {
   (void)mod;
+  guide_command=grub_register_command_prio("rebit_guide",show_guide,"","Show a reviewed plan",0);
   forms_command = grub_register_command_prio("rebit_forms", open_form, "PAGE",
                                              "Open a published UEFI form", 0);
   grub_list_push(&grub_procfs_entries, &entry);
 }
 void grub_mod_fini(void) {
+  if(guide_command)grub_unregister_command(guide_command);
   if (forms_command)
     grub_unregister_command(forms_command);
   grub_list_remove(&entry);

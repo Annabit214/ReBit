@@ -21,7 +21,7 @@ field() {
 }
 field XMP Disabled 'Disabled;Profile 1;Profile 2'
 for i in 1 2 3 4; do
- field "CPU Fan1 level $i Temperature" "$((15+i*15)) C" ""
+ field "CPU Fan1 level $i Temperature" "$((15+i*15)) C" "$((14+i*15)) C;$((15+i*15)) C"
  field "CPU Fan1 level $i Fan Speed" "$((20+i*20))%" '40%;50%;60%;70%;80%;90%;100%'
 done
 F

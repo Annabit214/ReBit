@@ -27,9 +27,7 @@ static int fw_line(const char *path, char *out, size_t len) {
   out[strcspn(out, "\r\n")] = 0;
   return !!*out;
 }
-static int efi_value(const char *key, void *out, size_t limit) {
-  char path[192];
-  snprintf(path, sizeof path, EFI_ROOT "%s" EFI_GUID, key);
+static int efi_file_value(const char *path, void *out, size_t limit) {
   FILE *f = fopen(path, "rb");
   if (!f)
     return errno == ENOENT ? -1 : -2;
@@ -42,6 +40,11 @@ static int efi_value(const char *key, void *out, size_t limit) {
   }
   fclose(f);
   return n;
+}
+static int efi_value(const char *key, void *out, size_t limit) {
+  char path[192];
+  snprintf(path, sizeof path, EFI_ROOT "%s" EFI_GUID, key);
+  return efi_file_value(path, out, limit);
 }
 static int fw_setup_state(void) {
   uint64_t supported = 0, value = 0;

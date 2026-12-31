@@ -361,6 +361,7 @@ static void cat_draw(void) {
     }
   }
   y = wy + wh - 87;
+  roundbox(x, y - 4, w, 39, 7, 0x172b40);
   if (cat_hits && results[cat_pos] < 0) {
     CatalogRow *group = catalog + (-1 - results[cat_pos]);
     snprintf(buf, sizeof buf, "%s    /    %d records", group->menu,

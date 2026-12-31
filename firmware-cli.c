@@ -2,6 +2,7 @@
 #define _GNU_SOURCE
 #include "firmware.h"
 #include "fw-plan.h"
+#include "guide-linux.h"
 #include "live.h"
 static int confirm(void) {
   char buf[16];
@@ -10,6 +11,50 @@ static int confirm(void) {
   return isatty(0) && fgets(buf, sizeof buf, stdin) && !strcmp(buf, "UEFI\n");
 }
 int main(int argc, char **argv) {
+  if (argc >= 2 && !strcmp(argv[1], "guide")) {
+    if (argc == 2) {
+      int mask = guide_pages();
+      printf("MSI preboot guide   XMP %s   Fan %s   Pending %s\n",
+             mask & 1 ? "available" : "unavailable",
+             mask & 2 ? "available" : "unavailable",
+             guide_pending() ? "yes" : "no");
+      return 0;
+    }
+    if ((argc != 3 && argc != 11) || strlen(argv[2]) != 1 ||
+        !strchr("-012", *argv[2]))
+      return puts("rebit-bios guide -|0|1|2 [C1 PWM1 C2 PWM2 C3 PWM3 C4 PWM4]"),
+             2;
+    struct guide g = {{'R', 'B', 'G', 1},
+                      *argv[2] == '-' ? 0 : *argv[2] - '0' + 1,
+                      argc == 11,
+                      {0},
+                      {0}};
+    for (int i = 3; i < argc; i++) {
+      if (!*argv[i] || strlen(argv[i]) > 3 ||
+          strspn(argv[i], "0123456789") != strlen(argv[i]) ||
+          atoi(argv[i]) > 100)
+        return 2;
+      (i % 2 ? g.temp : g.speed)[(i - 3) / 2] = atoi(argv[i]);
+    }
+    int wanted = !!g.profile + 2 * g.fan;
+    if (!guide_valid(&g) || (guide_pages() & wanted) != wanted ||
+        guide_pending())
+      return puts("No compatible pages, invalid plan or pending guide."), 1;
+    puts("Save a one-time EFI reminder. You must enter and save the values in "
+         "setup.");
+    if (g.profile)
+      printf("XMP %s\n", g.profile == 1   ? "Disabled"
+                         : g.profile == 2 ? "Profile 1"
+                                          : "Profile 2");
+    if (g.fan)
+      for (int i = 0; i < 4; i++)
+        printf("P%d  %u C  %u%%\n", i + 1, g.temp[i], g.speed[i]);
+    if (!confirm())
+      return 2;
+    if (!guide_save(&g))
+      return puts("Guide not verified."), 1;
+    return puts("Guide saved. Boot this ReBit USB in UEFI mode."), 0;
+  }
   if (argc == 2 && !strcmp(argv[1], "origin")) {
     unsigned char data[16384];
     uint16_t id;

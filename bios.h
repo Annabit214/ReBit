@@ -33,6 +33,7 @@ enum {
   B_TUP,
   B_DDOWN,
   B_DUP,
+  B_XLOOKUP,
   B_POINT = 11040,
   B_TAB = 11050,
   B_CURVE = 11070,
@@ -62,7 +63,8 @@ enum {
   MONITOR,
   BOOT_LIST,
   ADVANCED,
-  TUNE,
+  MEMORY,
+  COOLING,
   IMAGE_TAB,
   PREBOOT_TAB,
   TRUNCATED,
@@ -200,7 +202,9 @@ static void bios_load(void) {
 static int fw_font(void) { return large_fw ? 17 : 15; }
 static int row_height(void) { return large_fw ? 38 : 33; }
 static int bios_rows(void) { return (wh - 240) / row_height(); }
-static int fw_rows(void) { return (wh - 222) / row_height(); }
+static int fw_rows(void) {
+  return btab == MONITOR ? 2 * ((wh - 222) / 78) : (wh - 228) / row_height();
+}
 static void fw_scroll(int delta) {
   if (btab == REVIEW)
     review_scroll(delta);
@@ -230,7 +234,8 @@ static int bios_allowed(int id) {
   if (probe_pid)
     return 0;
   if (id == B_APPLY)
-    return planned && !xmanual && !fmanual && !bios_changed();
+    return !bios_changed() &&
+           ((planned && !xmanual && !fmanual) || can_guide());
   if (id == B_CHIP)
     return !bios_changed();
   if (id == B_SETUP)
@@ -255,8 +260,12 @@ static int bios_allowed(int id) {
 }
 static void bios_commit(void) {
   if (bconfirm == B_APPLY) {
-    if (bios_allowed(B_APPLY))
-      fw_apply_plan(tune_msg, sizeof tune_msg);
+    if (bios_allowed(B_APPLY)) {
+      if (xmanual || fmanual)
+        handoff();
+      else
+        fw_apply_plan(tune_msg, sizeof tune_msg);
+    }
     bios_load();
     review_scroll(0);
     return;
@@ -329,6 +338,17 @@ static void bios_action(int id) {
       bios_commit();
     return;
   }
+  if (id == B_XLOOKUP) {
+    btab = IMAGE_TAB;
+    cat_known_only = 0;
+    strcpy(cat_query, "XMP");
+    cat_filter();
+    if (!cat_hits) {
+      btab = PREBOOT_TAB;
+      cat_filter();
+    }
+    return;
+  }
   if (id >= B_TAB && id < B_TAB + TAB_COUNT) {
     btab = id - B_TAB;
     cat_known_only = 0;
@@ -338,7 +358,7 @@ static void bios_action(int id) {
     }
     return;
   }
-  if ((btab == TUNE || btab == REVIEW) && tune_action(id))
+  if ((btab == MEMORY || btab == COOLING || btab == REVIEW) && tune_action(id))
     return;
   if (id == B_KNOWN && values_tab()) {
     cat_known_only = !cat_known_only;
@@ -424,7 +444,9 @@ static void bios_action(int id) {
     *btoken = 0;
   }
 }
-static int bios_hit(void) {
+static void board_mark(int, int);
+#include "bios-nav.h"
+static int content_hit(void) {
   int x = mx - wx, y = my - wy;
   if (bconfirm) {
     if (inside(width / 2 - 10, height / 2 + 40, 100, 29))
@@ -433,14 +455,14 @@ static int bios_hit(void) {
       return B_OK;
     return -1;
   }
-  if (y >= 52 && y < 93 && x >= 16 && x < ww - 16)
-    return B_TAB + clamp((x - 16) / ((ww - 32) / TAB_COUNT), 0, TAB_COUNT - 1);
+  if (btab != REVIEW && inside(wx + ww - 129, wy + 55, 110, 31))
+    return B_TAB + REVIEW;
   if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
   if (btab != PREBOOT_TAB && (btab == OVERVIEW || browsing()) && y >= wh - 42 &&
       y < wh - 11 && x >= ww - 250 && x < ww - 134)
     return B_CHIP;
-  if (btab == TUNE || btab == REVIEW) {
+  if (btab == MEMORY || btab == COOLING || btab == REVIEW) {
     int hit = -1;
     tune_view(&hit);
     return hit;
@@ -457,8 +479,8 @@ static int bios_hit(void) {
       return B_DETAIL;
     return -1;
   }
-  if (btab == OVERVIEW && y >= wh - 90 && y < wh - 55 && x >= ww - 238)
-    return B_TAB + SETUP;
+  if (btab == OVERVIEW)
+    return home_view(0);
   if (btab == SETUP && y >= wh - 95 && y < wh - 55 && x >= 20 && x < 310)
     return B_SETUP;
   if (btab == BOOT_LIST) {
@@ -476,7 +498,8 @@ static int bios_hit(void) {
         return B_MINUS;
     }
   }
-  if (btab == ADVANCED && y >= 134 && y < 134 + fw_rows() * row_height() &&
+  if (btab == ADVANCED && x >= 16 && x < 16 + (ww - 32) * 45 / 100 - 9 &&
+      y >= 134 && y < 134 + fw_rows() * row_height() &&
       fw_top + (y - 134) / row_height() < option_count)
     return B_ROW + fw_top + (y - 134) / row_height();
   if ((btab == ADVANCED || btab == MONITOR) && y >= wh - 85 && y < wh - 54) {
@@ -488,6 +511,17 @@ static int bios_hit(void) {
       return B_PREV;
   }
   return -1;
+}
+static int bios_hit(void) {
+  int side = nav_width();
+  if (!bconfirm && mx < wx + side)
+    return nav_view(0);
+  wx += side;
+  ww -= side;
+  int hit = content_hit();
+  wx -= side;
+  ww += side;
+  return hit;
 }
 static void bios_key(char *buf, int n) {
   if (!bconfirm) {
@@ -576,6 +610,8 @@ static void bios_prompt(void) {
                             : "Open setup on the next restart?");
   else if (bconfirm == B_TIMEOUT)
     snprintf(buf, sizeof buf, "Set boot wait to %d seconds?", timeout_edit);
+  else if (bconfirm == B_APPLY && (xmanual || fmanual))
+    strcpy(buf, "Save a one-time EFI guide for next boot?");
   else if (bconfirm == B_APPLY)
     snprintf(buf, sizeof buf, "Apply %d changes? No rollback.", planned);
   else if (bconfirm == B_ORDER)
@@ -587,12 +623,18 @@ static void bios_prompt(void) {
              working.order[bsel]);
   fit(x + 20, y + 10, 436, buf, ink, 18);
   text(x + 20, y + 44,
-       bconfirm == B_CHIP ? "Save work. Avoid laptops. Type READ for two reads."
-                          : "Writes firmware settings. Type UEFI to confirm.",
+       bconfirm == B_APPLY && (xmanual || fmanual)
+           ? "Manual entry and save required. Type UEFI."
+       : bconfirm == B_CHIP
+           ? "Save work. Avoid laptops. Type READ for two reads."
+           : "Writes firmware settings. Type UEFI to confirm.",
        14, 0xffbd84, 0);
   roundbox(x + 20, y + 79, 430, 30, 5, bg);
   input_text(x + 29, y + 82, 405, btoken);
   d_button(x + 228, y + 130, 100, "Cancel", ink, 1);
-  d_button(x + 338, y + 130, 116, bconfirm == B_CHIP ? "Read chip" : "Apply",
+  d_button(x + 338, y + 130, 116,
+           bconfirm == B_APPLY && (xmanual || fmanual) ? "Save guide"
+           : bconfirm == B_CHIP                        ? "Read chip"
+                                                       : "Apply",
            mint, !strcmp(btoken, bconfirm == B_CHIP ? "READ" : "UEFI"));
 }

@@ -38,37 +38,6 @@ static void board_mark(int x, int y) {
   box(x + 10, y + 40, 40, 3, mint);
   box(x + 33, y + 46, 17, 3, dim);
 }
-static void fw_overview(void) {
-  int x = wx + 16, y = wy + 105, w = ww - 32;
-  int compact = wh < 510;
-  int hero = compact ? 68 : 94;
-  roundbox(x, y, w, hero, 10, 0x18384c);
-  if (!compact)
-    board_mark(x + 18, y + 17);
-  int start = compact ? 16 : 96;
-  fit(x + start, y + (compact ? 7 : 17), w - start - 135, board, ink,
-      compact ? 20 : 24);
-  fit(x + start, y + (compact ? 35 : 52), w - start - 135, maker, 0xa7d8e5, 15);
-  roundbox(x + w - 117, y + hero / 2 - 16, 98, 32, 6, 0x102b3e);
-  text(x + w - 68, y + hero / 2 - 12, uefi_fw ? "UEFI" : "Legacy", 16, mint, 1);
-  y += hero + 10;
-  int last = wy + wh - 99;
-  int rh = (last - y) / 4;
-  char buf[270];
-  snprintf(buf, sizeof buf, "%s    /    %s", version, date_bios);
-  const char *labels[] = {"Firmware", "BIOS version", "Processor", "Memory"};
-  const char *values[] = {vendor, buf, cpu_fw, memory_fw};
-  for (int i = 0; i < 4; i++) {
-    int top = y + i * rh;
-    roundbox(x, top, w, rh - 3, 5, i % 2 ? 0x142133 : panel);
-    fit(x + 15, top + (rh - 26) / 2, 124, labels[i], dim, 15);
-    fit(x + 148, top + (rh - 26) / 2, w - 162, values[i], ink, fw_font());
-  }
-  y = wy + wh - 89;
-  snprintf(buf, sizeof buf, "Secure Boot  %s    /    %s", secure_fw, tpm_fw);
-  fit(x + 4, y + 4, w - 236, buf, ink, 15);
-  fw_button(wx + ww - 238, y, 220, "Motherboard setup", 1, 0);
-}
 static void fw_boot(void) {
   char buf[256], a[10] = "-", b[10] = "-";
   if (firmware.has_current)
@@ -118,12 +87,44 @@ static void fw_list(void) {
            monitor ? "sensors" : "options",
            fw_overflow && !monitor ? " (partial list)" : "");
   fit(wx + 22, wy + 101, ww - 44, buf, mint, 16);
-  for (int i = 0; i < fw_rows() && top + i < count; i++) {
-    int j = top + i;
-    const char *name = monitor ? sensors_fw[j].label : options_fw[j].name;
-    const char *value = monitor ? sensors_fw[j].value : options_fw[j].value;
-    fw_row(wy + 134 + i * row_height(), j, name, value,
-           !monitor && j == fw_index);
+  int x = wx + 16, w = ww - 32, split = w * 45 / 100;
+  if (monitor) {
+    int tile = (w - 10) / 2;
+    for (int i = 0; i < fw_rows() && top + i < count; i++) {
+      FwSensor *sensor = sensors_fw + top + i;
+      int left = x + i % 2 * (tile + 10), yy = wy + 134 + i / 2 * 78;
+      roundbox(left, yy, tile, 70, 9, panel);
+      fit(left + 16, yy + 6, tile - 32, sensor->label, dim, 14);
+      fit(left + 16, yy + 30, tile - 32, sensor->value, mint, 21);
+    }
+  } else if (count) {
+    for (int i = 0; i < fw_rows() && top + i < count; i++) {
+      FwOption *o = options_fw + top + i;
+      int yy = wy + 134 + i * row_height(), selected = top + i == fw_index;
+      roundbox(x, yy, split - 9, row_height() - 3, 6,
+               selected                                 ? 0x204558
+               : inside(x, yy, split - 9, row_height()) ? 0x223448
+                                                        : panel);
+      roundbox(x + 10, yy + row_height() / 2 - 5, 7, 7, 3,
+               o->editable ? mint : dim);
+      fit(x + 26, yy + 5, split - 43, o->name, selected ? mint : ink, 15);
+    }
+    FwOption *o = options_fw + fw_index;
+    int left = x + split, yy = wy + 134, pw = w - split;
+    roundbox(left, yy, pw, wh - 228, 9, panel);
+    fit(left + 16, yy + 10, pw - 32, o->name, ink, 18);
+    fit(left + 16, yy + 39, pw - 32, o->provider, dim, 14);
+    box(left + 15, yy + 74, pw - 30, 1, 0x30425b);
+    fit(left + 16, yy + 87, pw - 32, "Current value", dim, 14);
+    fit(left + 16, yy + 110, pw - 32, o->value, mint, 18);
+    fit(left + 16, yy + 156, pw - 32,
+        o->editable ? "Available choices" : "Read only", dim, 14);
+    if (wh > 450 && o->editable)
+      fit(left + 16, yy + 181, pw - 32, o->choices, ink, 15);
+    if (wh > 514 && fw_pick >= 0) {
+      fit(left + 16, yy + 224, pw - 32, "Selected value", dim, 14);
+      fit(left + 16, yy + 249, pw - 32, fw_new, 0xffcd97, 18);
+    }
   }
   if (!count) {
     fit(wx + 22, wy + 157, ww - 44,
@@ -192,38 +193,22 @@ static void fw_native(void) {
       ink, 16);
 }
 static void bios_draw(void) {
-  char review[32];
-  snprintf(review, sizeof review, "Review %d", review_count());
-  const char *tabs[] = {"Overview", "Monitor", "Boot",    "Advanced",
-                        "Tune",     "Values",  "Preboot", "Truncated",
-                        review,     "Setup"};
-  int w = (ww - 32) / TAB_COUNT;
-  if (w < 78) {
-    tabs[ADVANCED] = "Board";
-    tabs[TRUNCATED] = "Other";
-    tabs[OVERVIEW] = "Info";
-    tabs[MONITOR] = "Stats";
-    tabs[REVIEW] = "Review";
+  int side = nav_width();
+  nav_view(1);
+  wx += side;
+  ww -= side;
+  fit(wx + 19, wy + 54, ww - 162, titles[btab], ink, 23);
+  if (btab != REVIEW) {
+    char pill[48];
+    snprintf(pill, sizeof pill, "%d staged", review_count());
+    fw_button(wx + ww - 129, wy + 55, 110, pill, 1, review_count() > 0);
   }
-  for (int i = 0; i < TAB_COUNT; i++) {
-    int x = wx + 16 + w * i, y = wy + 52;
-    roundbox(x, y, w - 4, 39, 6,
-             i == btab                 ? 0x21485c
-             : inside(x, y, w - 4, 39) ? 0x24384f
-                                       : panel);
-    text(x + w / 2 - 2, y + 7, tabs[i],
-         w < 83    ? 12
-         : w < 104 ? 13
-                   : fw_font(),
-         i == btab ? mint : ink, 1);
-    if (i == btab)
-      box(x + 12, y + 36, w - 28, 3, mint);
-  }
+  box(wx + 16, wy + 94, ww - 32, 1, 0x24374a);
   if (btab == OVERVIEW)
-    fw_overview();
+    home_view(1);
   else if (btab == BOOT_LIST)
     fw_boot();
-  else if (btab == TUNE || btab == REVIEW)
+  else if (btab == MEMORY || btab == COOLING || btab == REVIEW)
     tune_view(NULL);
   else if (browsing())
     cat_draw();
@@ -236,22 +221,28 @@ static void bios_draw(void) {
     status = bstatus;
   else if (bios_changed() && btab != BOOT_LIST)
     status = "Boot order staged. Apply or reset in Boot before other changes.";
-  else if ((btab == TUNE || btab == REVIEW || btab == ADVANCED) && *tune_msg)
+  else if ((btab == MEMORY || btab == COOLING || btab == REVIEW ||
+            btab == ADVANCED) &&
+           *tune_msg)
     status = tune_msg;
-  else if (btab == TUNE)
-    status = driver_curve
-                 ? "Choose a point and raise its speed. Stage before reviewing."
-                 : "Draft only. Enter values in the boot menu fan page or "
-                   "firmware setup.";
+  else if (btab == MEMORY)
+    status = xmp ? "Only choices exposed by the driver are available."
+                 : "Firmware profiles can depend on the installed memory.";
+  else if (btab == COOLING)
+    status =
+        driver_curve
+            ? "Use driver choices to start cooling earlier or raise duty."
+            : "Use the firmware monitor to verify fan speed after changes.";
   else if (btab == REVIEW)
-    status = xmanual || fmanual
-                 ? "Remove manual plans to enable driver writes. Use Setup for "
-                   "manual changes."
-                 : "Check each change. Memory profiles can prevent startup.";
+    status = guide_waiting
+                 ? "Guide saved. Restart to this USB and choose Desktop."
+             : xmanual || fmanual
+                 ? "The guide requires manual entry and saving in firmware."
+                 : "Check each change before applying.";
   else if (browsing())
     status = cat_footer;
   else if (btab == OVERVIEW || btab == MONITOR)
-    status = "Left / Right   Switch tabs      Up / Down   Select or scroll";
+    status = "Left / Right   Switch sections      Up / Down   Select or scroll";
   else if (btab == ADVANCED && option_count && !fw_pending)
     status = "Choose an option, then use Previous or Next to preview a value.";
   else if (btab == ADVANCED && fw_pending)
@@ -270,4 +261,6 @@ static void bios_draw(void) {
   fit(wx + 20, wy + wh - 39, ww - (show_chip ? 278 : 162), status, dim, 14);
   fw_button(wx + ww - 126, wy + wh - 42, 108,
             bios_changed() ? "Reset order" : "Refresh", 1, 0);
+  wx -= side;
+  ww += side;
 }

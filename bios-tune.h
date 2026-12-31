@@ -1,10 +1,35 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "fw-plan.h"
+#include "guide-linux.h"
 static int review_pos, review_top, point, xpick, xcount, xmanual, fmanual;
-static int temps[4], duty[4], baseline_pwm[4], driver_curve, curve_read;
-static FwOption *xmp, *levels[4];
+static int baseline_temp[4], temps[4], duty[4], baseline_pwm[4], driver_curve,
+    curve_read;
+static FwOption *thresholds[4], *xmp, *levels[4];
 static char profiles[16][128], tune_msg[200], xread[128], manual_profile[128];
 static int manual_temp[4], manual_duty[4];
+static int page_mask, guide_waiting;
+static int can_guide(void) {
+  int wanted = xmanual + 2 * fmanual;
+  return wanted && !planned && !guide_waiting && (page_mask & wanted) == wanted;
+}
+static void handoff(void) {
+  struct guide g = {{'R', 'B', 'G', 1}, 0, fmanual, {0}, {0}};
+  if (xmanual)
+    g.profile = !strcmp(manual_profile, "Disabled")    ? 1
+                : !strcmp(manual_profile, "Profile 1") ? 2
+                                                       : 3;
+  if (fmanual)
+    for (int i = 0; i < 4; i++) {
+      g.temp[i] = manual_temp[i];
+      g.speed[i] = manual_duty[i];
+    }
+  if (guide_save(&g)) {
+    xmanual = fmanual = 0;
+    strcpy(tune_msg,
+           "Guide saved. Reboot this USB and enter the values in firmware.");
+  } else
+    strcpy(tune_msg, "Guide could not be verified. Check rebit-bios guide.");
+}
 static int review_count(void) { return planned + xmanual + fmanual; }
 static FwOption *unique_option(const char *name) {
   FwOption *found = NULL;
@@ -36,6 +61,13 @@ static const char *snapshot_value(const char *name) {
   }
   return v;
 }
+static int temp_choice(int i, int n) {
+  char v[16];
+  snprintf(v, sizeof v, "%d C", n);
+  return thresholds[i] && thresholds[i]->editable
+             ? choice_index(thresholds[i], v)
+             : -1;
+}
 static int percent_choice(int i, int n) {
   char v[12];
   snprintf(v, sizeof v, "%d%%", n);
@@ -50,6 +82,8 @@ static int valid_curve(int *t, int *d) {
 }
 static void tune_load(void) {
   point = xpick = xcount = 0;
+  page_mask = guide_pages();
+  guide_waiting = guide_pending();
   FwOption *a = unique_option("A-XMP"), *b = unique_option("XMP");
   xmp = a && b ? NULL : a ? a : b;
   const char *v = xmp ? xmp->value : snapshot_value("A-XMP");
@@ -72,7 +106,7 @@ static void tune_load(void) {
   for (int i = 0; i < 4; i++) {
     char name[80], check[32];
     snprintf(name, sizeof name, "CPU Fan1 level %d Temperature", i + 1);
-    FwOption *t = unique_option(name);
+    FwOption *t = thresholds[i] = unique_option(name);
     const char *tv = snapshot_value(name);
     snprintf(name, sizeof name, "CPU Fan1 level %d Fan Speed", i + 1);
     FwOption *d = levels[i] = unique_option(name);
@@ -86,8 +120,10 @@ static void tune_load(void) {
       sscanf(d->value, "%3d", &duty[i]);
       snprintf(check, sizeof check, "%d C", temps[i]);
       if (strcmp(check, t->value))
-        driver_curve = 0;
+        driver_curve = curve_read = 0;
       snprintf(check, sizeof check, "%d%%", duty[i]);
+      if (strcmp(check, d->value))
+        curve_read = 0;
       if (strcmp(check, d->value) || percent_choice(i, duty[i]) < 0)
         driver_curve = 0;
     } else if (tv && dv && strlen(tv) <= 3 && strlen(dv) <= 3 &&
@@ -98,18 +134,15 @@ static void tune_load(void) {
     } else
       curve_read = 0;
   }
-  if (!valid_curve(temps, duty))
+  if (!curve_read || !valid_curve(temps, duty))
     driver_curve = curve_read = 0;
   if (!driver_curve) {
     const char *mode = snapshot_value("CPU Fan1 fan type select");
     if (!mode || strcmp(mode, "PWM Mode"))
       curve_read = 0;
   }
-  if (!curve_read)
-    for (int i = 0; i < 4; i++) {
-      temps[i] = 30 + 15 * i;
-      duty[i] = 40 + 20 * i;
-    }
+
+  memcpy(baseline_temp, temps, sizeof temps);
   memcpy(baseline_pwm, duty, sizeof duty);
 }
 static int review_rows(void) { return (wh - 255) / row_height(); }
@@ -119,6 +152,10 @@ static void review_scroll(int delta) {
   review_top = clamp(review_top, review_pos - review_rows() + 1, review_pos);
 }
 static int tune_action(int id) {
+  if (id >= 11086 && id < 11089 && id - 11086 < xcount) {
+    xpick = id - 11086;
+    return 1;
+  }
   if (id >= B_CURVE && id < B_CURVE + 16) {
     point = (id - B_CURVE) / 4;
     id = B_TDOWN + (id - B_CURVE) % 4;
@@ -144,6 +181,8 @@ static int tune_action(int id) {
     if (!strcmp(profiles[xpick], xread))
       return 1;
     if (!xmp) {
+      if (!(page_mask & 1) || guide_waiting)
+        return 1;
       xmanual = 1;
       strcpy(manual_profile, profiles[xpick]);
     } else if (!fw_stage(xmp, xpick)) {
@@ -154,10 +193,17 @@ static int tune_action(int id) {
   } else if (id >= B_POINT && id < B_POINT + 4)
     point = id - B_POINT;
   else if (id == B_TDOWN || id == B_TUP) {
-    if (!driver_curve)
-      temps[point] = clamp(temps[point] + (id == B_TUP ? 1 : -1),
-                           point ? temps[point - 1] + 1 : 10,
-                           point == 3 ? 95 : temps[point + 1] - 1);
+    int step = id == B_TUP ? 1 : -1;
+    for (int n = temps[point] + step; n >= 10 && n <= 95; n += step) {
+      if ((point && n <= temps[point - 1]) ||
+          (point < 3 && n >= temps[point + 1]))
+        break;
+      if (driver_curve &&
+          (n > baseline_temp[point] || temp_choice(point, n) < 0))
+        continue;
+      temps[point] = n;
+      break;
+    }
   } else if (id == B_DDOWN || id == B_DUP) {
     int step = id == B_DUP ? 1 : -1;
     for (int n = duty[point] + step; n >= 1 && n <= 100; n += step) {
@@ -170,7 +216,11 @@ static int tune_action(int id) {
       break;
     }
   } else if (id == B_FADD) {
+    if (!curve_read)
+      return 1;
     if (!driver_curve) {
+      if (!(page_mask & 2) || guide_waiting)
+        return 1;
       fmanual = 1;
       memcpy(manual_temp, temps, sizeof temps);
       memcpy(manual_duty, duty, sizeof duty);
@@ -181,12 +231,18 @@ static int tune_action(int id) {
                            "replacing the curve.");
           return 1;
         }
-      if (planned + 4 > 16 || !memcmp(baseline_pwm, duty, sizeof duty)) {
-        strcpy(
-            tune_msg,
-            "Raise a speed using driver choices. Leave four queue slots free.");
+      int needed = 0;
+      for (int i = 0; i < 4; i++)
+        needed += (temps[i] != baseline_temp[i]) + (duty[i] != baseline_pwm[i]);
+      if (!needed || needed + planned > 16) {
+        strcpy(tune_msg,
+               needed ? "Not enough room in Review."
+                      : "Lower a threshold or raise a speed before staging.");
         return 1;
       }
+      for (int i = 0; i < 4; i++)
+        if (temps[i] != baseline_temp[i])
+          fw_stage(thresholds[i], temp_choice(i, temps[i]));
       for (int i = 3; i >= 0; i--)
         if (baseline_pwm[i] != duty[i])
           fw_stage(levels[i], percent_choice(i, duty[i]));
@@ -211,17 +267,35 @@ static void tune_view(int *hit) {
   if (btab == REVIEW) {
     int count = review_count();
     review_scroll(0);
-    if (!hit) {
-      snprintf(buf, sizeof buf,
-               "%d driver changes    /    %d manual plans    /    Select a row "
-               "to remove",
-               planned, xmanual + fmanual);
-      fit(x + 6, y, w - 12, buf, mint, 16);
-      if (!count)
-        fit(x + 8, y + 65, w - 16,
-            "No pending changes. Stage a profile or fan curve in Tune, or a "
-            "setting in Advanced.",
+    if (!count) {
+      if (!hit) {
+        roundbox(x, y, w, bottom - y, 10, panel);
+        fit(x + 22, y + 25, w - 44,
+            guide_waiting ? "Guide saved for preboot" : "No changes staged",
+            mint, 21);
+        fit(x + 22, y + 70, w - 44,
+            guide_waiting
+                ? "Restart into this USB. Choose Desktop and follow the "
+                  "prompts."
+                : "Stage changes from a hardware section to compare them here.",
             ink, 16);
+        if (guide_waiting)
+          fit(x + 22, y + 104, w - 44,
+              "You still need to enter and save the values in firmware.",
+              0xffcd97, 15);
+      }
+      BTN(x + 18, bottom - 56, 139, "Memory", B_TAB + MEMORY, 1, 0);
+      BTN(x + 167, bottom - 56, 139, "Cooling", B_TAB + COOLING, 1, 0);
+      BTN(x + 316, bottom - 56, 168, "Board controls", B_TAB + ADVANCED, 1, 0);
+      return;
+    }
+    if (!hit) {
+      snprintf(
+          buf, sizeof buf,
+          "%d driver changes    /    %d guided changes    /    Select a row "
+          "to remove",
+          planned, xmanual + fmanual);
+      fit(x + 6, y, w - 12, buf, mint, 16);
     }
     for (int i = review_top; i < count && i < review_top + review_rows(); i++) {
       int top = y + 30 + (i - review_top) * row_height();
@@ -236,10 +310,10 @@ static void tune_view(int *hit) {
         label = p->before.name;
         snprintf(buf, sizeof buf, "%s  ->  %s", p->before.value, p->after);
       } else if (xmanual && i == planned) {
-        label = "Manual setup   /   XMP";
+        label = "Preboot guide   /   XMP";
         snprintf(buf, sizeof buf, "%s  ->  %s", xread, manual_profile);
       } else {
-        label = "Manual setup   /   CPU fan (C / %)";
+        label = "Preboot guide   /   CPU fan (C / %)";
         *buf = 0;
         for (int j = 0; j < 4; j++)
           snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%d/%d  ",
@@ -249,8 +323,9 @@ static void tune_view(int *hit) {
     }
     BTN(x, bottom - 32, 97, "Remove", B_REMOVE, count, 0);
     BTN(x + 104, bottom - 32, 94, "Clear all", B_EMPTY, count, 0);
-    BTN(x + w - 126, bottom - 32, 126, "Apply", B_APPLY, bios_allowed(B_APPLY),
-        1);
+    BTN(x + w - 126, bottom - 32, 126,
+        xmanual || fmanual ? "Save guide" : "Apply", B_APPLY,
+        bios_allowed(B_APPLY), 1);
     if (!hit && review_pos < planned) {
       FwOption *o = &fw_queue[review_pos].before;
       snprintf(buf, sizeof buf, "%s/%s  |  %s -> %s", o->provider, o->key,
@@ -259,22 +334,107 @@ static void tune_view(int *hit) {
     }
     if (!hit)
       fit(x + 212, bottom - 29, w - 346,
-          xmanual || fmanual ? "Manual plans require motherboard setup."
-                             : "Sequential writes. No rollback.",
+          xmanual || fmanual
+              ? (planned ? "Separate driver changes from guides."
+                         : "Enter values in firmware after restart.")
+              : "Sequential writes. No rollback.",
           0xffcd97, 14);
     return;
   }
-  int mid = x + w / 2, top = y + 84, h = bottom - top, rh = (h - 43) / 4;
+  if (btab == MEMORY) {
+    int compact = wh < 520;
+    int h = compact ? 68 : 104;
+    if (!hit) {
+      roundbox(x, y, w, h, 10, 0x19374c);
+      fit(x + 18, y + 9, w - 36, "Installed memory", mint, 15);
+      fit(x + 18, y + 34, w - 36, memory_fw, ink, 18);
+      if (!compact)
+        fit(x + 18, y + 67, w - 36, cpu_fw, dim, 14);
+    }
+    y += h + 12;
+    int available = xmp || ((page_mask & 1) && !guide_waiting);
+    if (!hit) {
+      roundbox(x, y, w, bottom - y, 10, panel);
+      fit(x + 16, y + 10, w - 34, "XMP   /   Memory profile", ink, 18);
+      snprintf(buf, sizeof buf, "%s    /    %s",
+               xmp             ? "Driver"
+               : page_mask & 1 ? "Preboot guide"
+                               : "Stored reading",
+               xread);
+      fit(x + 16, y + 40, w - 32, buf, dim, 15);
+    }
+    if (!available) {
+      if (!hit) {
+        fit(x + 16, y + 75, w - 32,
+            guide_waiting ? "Guide saved. Boot this USB to continue."
+                          : "No writable driver or matching MSI page detected.",
+            0xffcd97, 15);
+        if (!compact)
+          fit(x + 16, y + 113, w - 32,
+              "Stored selectors may be inactive. Check capability with "
+              "rebit-bios stats.",
+              dim, 15);
+      }
+      BTN(x + 12, bottom - 42, 144, "Find XMP", B_XLOOKUP, 1, 0);
+      BTN(x + 164, bottom - 42, 155, "Open setup", B_TAB + SETUP, 1, 0);
+      return;
+    }
+    if (xcount <= 3) {
+      int cw = (w - 28) / xcount;
+      for (int j = 0; j < xcount; j++)
+        BTN(x + 14 + cw * j, y + 71, cw - 6, profiles[j], 11086 + j, 1,
+            j == xpick);
+    } else {
+      BTN(x + 14, y + 71, 88, "Previous", B_XPREV, 1, 0);
+      BTN(x + w - 104, y + 71, 88, "Next", B_XNEXT, 1, 0);
+      if (!hit)
+        fit(x + 120, y + 74, w - 240, profiles[xpick], mint, 16);
+    }
+    if (!hit && !compact)
+      fit(x + 16, y + 120, w - 34,
+          xmp ? "Unstable memory settings can prevent startup."
+              : "Guide only. Enter the selected profile in firmware after "
+                "reboot.",
+          0xffcd97, 15);
+    BTN(x + w - 176, bottom - 42, 160, "Stage profile", B_XADD,
+        strcmp(profiles[xpick], xread), 1);
+    return;
+  }
+  int mid = x + w / 2, top = y + (wh < 505 ? 54 : 84), h = bottom - top,
+      rh = (h - 43) / 4;
   if (!hit) {
-    roundbox(x, y, w, 74, 9, 0x19374c);
-    snprintf(buf, sizeof buf, "XMP   /   %s", xread);
-    fit(x + 14, y + 8, w - 350, buf, ink, 18);
-    fit(x + 14, y + 40, w - 28,
-        xmp ? "Driver profile. An unstable memory profile can prevent startup."
-            : "Manual draft only. Reboot to the MSI USB page or firmware "
-              "setup.",
-        0xffcd97, 14);
-    fit(x + w - 277, y + 10, 145, profiles[xpick], mint, 16);
+    roundbox(x, y, w, top - y - 9, 10, 0x19374c);
+    fit(x + 16, y + 9, w - 32, "CPU Fan1    /    PWM curve", ink, 18);
+    if (wh >= 505)
+      fit(x + 16, y + 39, w - 32,
+          driver_curve ? "Driver control. Lower thresholds or raise speed "
+                         "where supported."
+          : curve_read ? "Stored fan points. Verify active mode in firmware."
+                       : "No verified PWM points. The controller may use DC "
+                         "mode or private data.",
+          dim, 15);
+  }
+  if (!curve_read) {
+    if (!hit) {
+      roundbox(x, top, w, h, 10, panel);
+      fit(x + 18, top + 14, w - 40, "Fan controller", mint, 17);
+      const char *fields[] = {
+          "CPU Fan1 Smart Fan Control", "CPU Fan1 fan type select",
+          "CPU Fan1 temperature source select", "SYS Fan1 fan type select",
+          "SYS Fan1 temperature source select"};
+      for (int i = 0; i < 5 && top + 50 + i * 39 < bottom - 72; i++) {
+        const char *v = snapshot_value(fields[i]);
+        fit(x + 18, top + 50 + i * 39, w * 2 / 3 - 24, fields[i], ink, 15);
+        fit(x + w * 2 / 3, top + 50 + i * 39, w / 3 - 20, v ? v : "Unavailable",
+            v ? mint : dim, 15);
+      }
+    }
+    BTN(x + 15, bottom - 45, 130, "Sensors", B_TAB + MONITOR, 1, 0);
+    BTN(x + 156, bottom - 45, 146, "Setup options", B_TAB + SETUP, 1, 0);
+    return;
+  }
+  int writable_curve = driver_curve || ((page_mask & 2) && !guide_waiting);
+  if (!hit) {
     roundbox(x, top, w / 2 - 6, h, 8, panel);
     fit(x + 14, top + 7, w / 2 - 32,
         driver_curve ? "CPU Fan1   /   Driver PWM"
@@ -291,6 +451,11 @@ static void tune_view(int *hit) {
                     : "0%",
            12, dim, 1);
     }
+    for (int i = 1; i < 4; i++)
+      line(gx + (baseline_temp[i - 1] - 10) * gw / 85,
+           gy + gh - baseline_pwm[i - 1] * gh / 100,
+           gx + (baseline_temp[i] - 10) * gw / 85,
+           gy + gh - baseline_pwm[i] * gh / 100, 0x7389a3);
     int px = 0, py = 0;
     for (int i = 0; i < 4; i++) {
       int xx = gx + (temps[i] - 10) * gw / 85,
@@ -305,7 +470,10 @@ static void tune_view(int *hit) {
     text(gx + gw / 2, bottom - 28, "Temperature", 13, dim, 1);
     text(gx + gw, bottom - 28, "95 C", 13, dim, 1);
     fit(mid + 10, top + 7, w / 2 - 146,
-        driver_curve ? "Raise duty" : "Manual plan", ink, 15);
+        driver_curve     ? "Temp / PWM"
+        : writable_curve ? "Guide"
+                         : "Read only",
+        ink, 15);
   }
   for (int i = 0; i < 4; i++) {
     int yy = top + 37 + i * rh + (rh - 31) / 2, cw = (w / 2 - 70) / 2;
@@ -318,15 +486,12 @@ static void tune_view(int *hit) {
                  j ? "%" : " C");
         text(xx + cw / 2, yy + 4, buf, 15, i == point ? mint : ink, 1);
       }
-      int enabled = j || !driver_curve;
+      int enabled = writable_curve && (j || !driver_curve ||
+                                       temp_choice(i, baseline_temp[i]) >= 0);
       BTN(xx, yy, 28, "-", B_CURVE + i * 4 + j * 2, enabled, 0);
       BTN(xx + cw - 28, yy, 28, "+", B_CURVE + i * 4 + j * 2 + 1, enabled, 0);
     }
   }
-  BTN(x + w - 122, top + 1, 120, "Stage curve", B_FADD, 1, 1);
-  BTN(x + w - 321, y + 6, 35, "-", B_XPREV, 1, 0);
-  BTN(x + w - 166, y + 6, 35, "+", B_XNEXT, 1, 0);
-  BTN(x + w - 121, y + 6, 113, "Stage XMP", B_XADD,
-      strcmp(profiles[xpick], xread), 1);
+  BTN(x + w - 122, top + 1, 120, "Stage curve", B_FADD, writable_curve, 1);
 #undef BTN
 }
