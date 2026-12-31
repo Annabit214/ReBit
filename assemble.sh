@@ -25,7 +25,8 @@ INIT
 # Preserve dependency order, then discard each module's archive after loading.
 for mod in xhci_pci ehci_pci uhci_hcd ohci_pci usbhid hid_generic psmouse mousedev loop isofs \
     sd_mod usb_storage uas ahci nvme virtio_pci virtio_blk ext4 vfat nls_cp437 \
-    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs efivarfs; do
+    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs efivarfs k10temp coretemp gigabyte_wmi tpm_crb tpm_tis \
+    dell_wmi_sysman think_lmi; do
     modprobe -S "$k" --show-depends "$mod" >> /tmp/deps
 done
 awk '$1=="insmod" && !seen[$2]++ {print $2}' /tmp/deps | while read -r file; do
@@ -62,7 +63,7 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 0.8   /   Command guide
+ReBit 0.9   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
@@ -88,6 +89,7 @@ gcc -Os -Wall -Wextra -s disk-cli.c -o "$r/bin/rebit-disk" -lparted -lblkid
 libraries "$r/bin/rebit-disk"
 ln -s rebit-disk "$r/bin/diskpart"
 ln -s rebit-disk "$r/bin/chkdsk"
+gcc -Os -Wall -Wextra -s firmware-cli.c -o "$r/bin/rebit-firmware"
 cp rebit-bios "$r/bin/"
 chmod +x "$r/bin/rebit-bios"
 for tool in diskpart chkdsk; do

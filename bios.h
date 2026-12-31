@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Inspect EFI global variables, but delegate writes to efibootmgr.
+// Boot entries and timeout writes use efibootmgr. See firmware.h for setup
+// requests.
+#include "firmware.h"
+#include <limits.h>
 enum {
   B_REFRESH = 11000,
   B_UP,
@@ -9,6 +12,14 @@ enum {
   B_CLEAR,
   B_OK,
   B_CANCEL,
+  B_SETUP,
+  B_TIMEOUT,
+  B_MINUS,
+  B_PLUS,
+  B_OPTION,
+  B_PREV,
+  B_FORWARD,
+  B_TAB = 11030,
   B_ROW = 11100
 };
 typedef struct {
@@ -17,7 +28,7 @@ typedef struct {
   char title[128][100];
 } BootInfo;
 static BootInfo firmware, working;
-static int bsel, btop, bconfirm, show_board;
+static int bsel, btop, bconfirm, large_fw = 1;
 static char bstatus[200], btoken[12], vendor[90], version[90], board[90],
     date_bios[60];
 static void bios_field(char *name, char *out, size_t len) {
@@ -30,23 +41,60 @@ static void bios_field(char *name, char *out, size_t len) {
     fclose(f);
   out[strcspn(out, "\r\n")] = 0;
 }
-static int efi_value(const char *key, void *out, size_t limit) {
-  char path[200];
-  snprintf(path, sizeof path,
-           "/sys/firmware/efi/efivars/%s-8be4df61-93ca-11d2-aa0d-00e098032b8c",
-           key);
-  FILE *f = fopen(path, "rb");
-  if (!f)
-    return -1;
-  unsigned attr;
-  int n = -1;
-  if (fread(&attr, 4, 1, f) == 1) {
-    n = fread(out, 1, limit, f);
-    if (fgetc(f) != EOF || ferror(f))
-      n = -1;
+enum { OVERVIEW, MONITOR, BOOT_LIST, ADVANCED, SETUP };
+static int btab, setup_state, timeout_now, timeout_edit, fw_pick, fw_index,
+    fw_top, mon_top;
+static char maker[96], cpu_fw[160], memory_fw[80], tpm_fw[40], secure_fw[40],
+    fw_new[128];
+static int uefi_fw;
+static void system_info(void) {
+  bios_field("board_vendor", maker, sizeof maker);
+  if (!*board || !strcmp(board, "Unknown") || !strcmp(board, "Default string"))
+    bios_field("product_name", board, sizeof board);
+  if (!*maker || !strcmp(maker, "Unknown"))
+    bios_field("sys_vendor", maker, sizeof maker);
+  strcpy(cpu_fw, "Unknown");
+  strcpy(memory_fw, "Unknown");
+  FILE *f = fopen("/proc/cpuinfo", "r");
+  char line[512];
+  unsigned threads = 0;
+  while (f && fgets(line, sizeof line, f)) {
+    if (!strncmp(line, "processor", 9))
+      threads++;
+    if (!strncmp(line, "model name", 10) && strstr(line, ": ")) {
+      line[strcspn(line, "\n")] = 0;
+      snprintf(cpu_fw, sizeof cpu_fw, "%.150s", strstr(line, ": ") + 2);
+    }
   }
-  fclose(f);
-  return n;
+  if (f)
+    fclose(f);
+  f = fopen("/proc/meminfo", "r");
+  unsigned long kb;
+  if (f && fscanf(f, "MemTotal: %lu", &kb) == 1)
+    snprintf(memory_fw, sizeof memory_fw,
+             "%.1f %s usable    /    %u logical CPU%s",
+             kb / (kb < 1048576 ? 1024. : 1048576.),
+             kb < 1048576 ? "MiB" : "GiB", threads, threads == 1 ? "" : "s");
+  if (f)
+    fclose(f);
+  unsigned char secure;
+  strcpy(secure_fw, efi_value("SecureBoot", &secure, 1) == 1 && secure <= 1
+                        ? (secure ? "Enabled" : "Disabled")
+                        : "Unavailable");
+  char v[12];
+  if (fw_line("/sys/class/tpm/tpm0/tpm_version_major", v, sizeof v))
+    snprintf(tpm_fw, sizeof tpm_fw, "TPM %s.x", v);
+  else
+    strcpy(tpm_fw, "TPM unavailable");
+  uefi_fw = !access(FW_SYS "/firmware/efi", F_OK);
+  setup_state = fw_setup_state();
+  uint16_t timeout;
+  timeout_now = efi_value("Timeout", &timeout, 2) == 2 ? timeout : -1;
+  timeout_edit = timeout_now;
+  fw_options();
+  fw_sensors();
+  fw_pick = -1;
+  fw_index = fw_top = mon_top = 0;
 }
 static int bios_read(BootInfo *info) {
   memset(info, 0, sizeof *info);
@@ -67,11 +115,26 @@ static int bios_read(BootInfo *info) {
     if (n < 8)
       return 0;
     int j = 6;
+    size_t used = 0;
     for (; j + 1 < n && (data[j] || data[j + 1]); j += 2) {
-      int k = (j - 6) / 2;
-      if (k < 98)
-        info->title[i][k] =
-            !data[j + 1] && data[j] >= 32 && data[j] < 127 ? data[j] : '?';
+      unsigned c = data[j] | (data[j + 1] << 8);
+      if (c >= 0xd800 && c <= 0xdbff && j + 3 < n) {
+        unsigned low = data[j + 2] | (data[j + 3] << 8);
+        if (low >= 0xdc00 && low <= 0xdfff) {
+          c = 0x10000 + ((c - 0xd800) << 10) + low - 0xdc00;
+          j += 2;
+        }
+      }
+      char encoded[MB_LEN_MAX];
+      mbstate_t state = {0};
+      size_t bytes = wcrtomb(encoded, c < 32 ? '?' : c, &state);
+      if (bytes == (size_t)-1) {
+        encoded[0] = '?';
+        bytes = 1;
+      }
+      if (used + bytes < sizeof info->title[i])
+        memcpy(info->title[i] + used, encoded, bytes);
+      used += bytes;
     }
     if (j + 1 >= n)
       return 0;
@@ -84,6 +147,7 @@ static void bios_load(void) {
   bios_field("bios_version", version, sizeof version);
   bios_field("board_name", board, sizeof board);
   bios_field("bios_date", date_bios, sizeof date_bios);
+  system_info();
   if (!bios_read(&firmware)) {
     memset(&firmware, 0, sizeof firmware);
     strcpy(bstatus,
@@ -92,10 +156,23 @@ static void bios_load(void) {
                : "Cannot safely read the full boot order. See efibootmgr.");
   } else
     strcpy(bstatus,
-           "Select a boot entry. Arrows stage changes until Apply order.");
+           "Select an entry. Move up or down, then choose Apply order.");
   working = firmware;
 }
-static int bios_rows(void) { return (wh - 198) / 31; }
+static int fw_font(void) { return large_fw ? 17 : 15; }
+static int row_height(void) { return large_fw ? 38 : 33; }
+static int bios_rows(void) { return (wh - 240) / row_height(); }
+static int fw_rows(void) { return (wh - 222) / row_height(); }
+static void fw_scroll(int delta) {
+  if (btab == ADVANCED) {
+    fw_index = clamp(fw_index + delta, 0, option_count ? option_count - 1 : 0);
+    fw_top = clamp(fw_top, fw_index - fw_rows() + 1, fw_index);
+    fw_pick = -1;
+  }
+  if (btab == MONITOR)
+    mon_top = clamp(mon_top + delta, 0,
+                    sensor_count > fw_rows() ? sensor_count - fw_rows() : 0);
+}
 static void bios_select(int index) {
   if (!working.count)
     return;
@@ -108,6 +185,14 @@ static int bios_changed(void) {
 static int bios_allowed(int id) {
   if (id == B_REFRESH)
     return 1;
+  if (id == B_SETUP)
+    return setup_state >= 0 && !bios_changed();
+  if (id == B_TIMEOUT)
+    return timeout_now >= 0 && timeout_edit != timeout_now && !bios_changed();
+  if (id == B_OPTION)
+    return fw_pick >= 0 && fw_index < option_count &&
+           options_fw[fw_index].editable &&
+           strcmp(fw_new, options_fw[fw_index].value) && !bios_changed();
   if (!working.count)
     return 0;
   if (id == B_UP)
@@ -121,6 +206,30 @@ static int bios_allowed(int id) {
   return id == B_NEXT && !bios_changed();
 }
 static void bios_commit(void) {
+  if (bconfirm == B_SETUP || bconfirm == B_TIMEOUT || bconfirm == B_OPTION) {
+    int ok = 0, mode = bconfirm, requested = !setup_state;
+    if (mode == B_SETUP)
+      ok = fw_setup(requested);
+    if (mode == B_OPTION)
+      ok = fw_set(options_fw + fw_index, fw_pick);
+    if (mode == B_TIMEOUT) {
+      uint16_t old;
+      char seconds[12];
+      snprintf(seconds, sizeof seconds, "%d", timeout_edit);
+      ok =
+          efi_value("Timeout", &old, 2) == 2 && old == timeout_now &&
+          dm_tool((char *[]){"/usr/sbin/efibootmgr", "-t", seconds, NULL}, 0) &&
+          efi_value("Timeout", &old, 2) == 2 && old == timeout_edit;
+    }
+    bios_load();
+    strcpy(bstatus,
+           !ok ? "Could not verify. Check the firmware before retrying."
+           : mode == B_SETUP
+               ? (requested ? "Setup requested. Restart when ready."
+                            : "Setup request cancelled.")
+               : "Change verified. Restart may be required.");
+    return;
+  }
   BootInfo check;
   if (!bios_read(&check) || memcmp(&check, &firmware, sizeof check)) {
     bios_load();
@@ -161,8 +270,40 @@ static void bios_action(int id) {
       bios_commit();
     return;
   }
+  if (id >= B_TAB && id < B_TAB + 5) {
+    btab = id - B_TAB;
+    return;
+  }
   if (id >= B_ROW) {
-    bios_select(id - B_ROW);
+    if (btab == BOOT_LIST)
+      bios_select(id - B_ROW);
+    if (btab == ADVANCED)
+      fw_scroll(id - B_ROW - fw_index);
+    return;
+  }
+  if (id == B_MINUS || id == B_PLUS) {
+    if (timeout_now >= 0)
+      timeout_edit = clamp(timeout_edit + (id == B_PLUS ? 1 : -1), 0, 60);
+    return;
+  }
+  if (id == B_PREV || id == B_FORWARD) {
+    if (btab == MONITOR)
+      fw_scroll((id == B_PREV ? -1 : 1) * fw_rows());
+    if (btab == ADVANCED && fw_index < option_count &&
+        options_fw[fw_index].editable) {
+      FwOption *o = options_fw + fw_index;
+      int n = 0;
+      char v[128];
+      while (fw_choice(o, n, v)) {
+        if (fw_pick < 0 && !strcmp(o->value, v))
+          fw_pick = n;
+        n++;
+      }
+      if (n) {
+        fw_pick = (fw_pick + n + (id == B_PREV ? -1 : 1)) % n;
+        fw_choice(o, fw_pick, fw_new);
+      }
+    }
     return;
   }
   if (!bios_allowed(id))
@@ -199,21 +340,67 @@ static int bios_hit(void) {
       return B_OK;
     return -1;
   }
-  if (y >= 50 && y < 79 && x >= ww - 116)
+  if (y >= 52 && y < 93 && x >= 16 && x < ww - 16)
+    return B_TAB + (x - 16) * 5 / (ww - 32);
+  if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
-  if (y >= 121 && y < 121 + 31 * bios_rows() &&
-      btop + (y - 121) / 31 < working.count)
-    return B_ROW + btop + (y - 121) / 31;
-  if (y >= wh - 70 && y < wh - 41 && x >= 14 && x < ww - 14)
-    return B_UP + (x - 14) * 5 / (ww - 28);
+  if (btab == OVERVIEW && y >= wh - 90 && y < wh - 55 && x >= ww - 238)
+    return B_TAB + SETUP;
+  if (btab == SETUP && y >= wh - 95 && y < wh - 55 && x >= 20 && x < 310)
+    return B_SETUP;
+  if (btab == BOOT_LIST) {
+    if (y >= 152 && y < 152 + row_height() * bios_rows() &&
+        btop + (y - 152) / row_height() < working.count)
+      return B_ROW + btop + (y - 152) / row_height();
+    if (y >= wh - 85 && y < wh - 54 && x >= 16 && x < ww - 16)
+      return B_UP + (x - 16) * 5 / (ww - 32);
+    if (y >= 108 && y < 140) {
+      if (x >= ww - 120)
+        return B_TIMEOUT;
+      if (x >= ww - 166)
+        return B_PLUS;
+      if (x >= ww - 274 && x < ww - 234)
+        return B_MINUS;
+    }
+  }
+  if (btab == ADVANCED && y >= 134 && y < 134 + fw_rows() * row_height() &&
+      fw_top + (y - 134) / row_height() < option_count)
+    return B_ROW + fw_top + (y - 134) / row_height();
+  if ((btab == ADVANCED || btab == MONITOR) && y >= wh - 85 && y < wh - 54) {
+    if (x >= ww - 118)
+      return btab == MONITOR ? B_FORWARD : B_OPTION;
+    if (x >= ww - 228)
+      return btab == MONITOR ? B_PREV : B_FORWARD;
+    if (x >= ww - 338 && btab == ADVANCED)
+      return B_PREV;
+  }
   return -1;
 }
 static void bios_key(char *buf, int n) {
   if (!bconfirm) {
-    if (matches(buf, n, "\033[A"))
-      bios_select(bsel - 1);
-    if (matches(buf, n, "\033[B"))
-      bios_select(bsel + 1);
+    if (n > 3 && buf[0] == 27 && buf[1] == '[' && strchr("ABCD", buf[2])) {
+      bios_key(buf, 3);
+      bios_key(buf + 3, n - 3);
+      return;
+    }
+    if (matches(buf, n, "\033[D"))
+      bios_action(B_TAB + (btab + 4) % 5);
+    if (matches(buf, n, "\033[C") || *buf == 9)
+      bios_action(B_TAB + (btab + 1) % 5);
+    int delta = matches(buf, n, "\033[A")   ? -1
+                : matches(buf, n, "\033[B") ? 1
+                                            : 0;
+    if (delta) {
+      if (btab == BOOT_LIST)
+        bios_select(bsel + delta);
+      else
+        fw_scroll(delta);
+    }
+    if (*buf == '+' || *buf == '-')
+      bios_action(btab == BOOT_LIST ? (*buf == '+' ? B_UP : B_DOWN)
+                                    : (*buf == '+' ? B_FORWARD : B_PREV));
+    if (*buf == 13 && btab == SETUP)
+      bios_action(B_SETUP);
     return;
   }
   for (int i = 0; i < n; i++) {
@@ -235,51 +422,28 @@ static void bios_key(char *buf, int n) {
     }
   }
 }
-static void bios_draw(void) {
-  char buf[360];
-  snprintf(buf, sizeof buf, "%s   /   %s   /   %s", vendor, version,
-           show_board ? board : date_bios);
-  fit(wx + 18, wy + 53, ww - 150, buf, ink, 15);
-  d_button(wx + ww - 116, wy + 50, 99, bios_changed() ? "Reset" : "Refresh",
-           dim, 1);
-  char current_id[9] = "-", next_id[9] = "-";
-  if (firmware.has_current)
-    snprintf(current_id, 9, "%04X", firmware.current);
-  if (firmware.has_next)
-    snprintf(next_id, 9, "%04X", firmware.next);
-  snprintf(buf, sizeof buf,
-           "UEFI boot order     /     Current %s     /     Next %s", current_id,
-           next_id);
-  fit(wx + 18, wy + 88, ww - 40, buf, mint, 14);
-  for (int j = 0; j < bios_rows() && j + btop < working.count; j++) {
-    int i = btop + j, y = wy + 121 + j * 31;
-    if (i == bsel || inside(wx + 14, y, ww - 28, 29))
-      roundbox(wx + 14, y, ww - 28, 29, 5, i == bsel ? 0x244457 : panel);
-    snprintf(buf, sizeof buf, "%02d     %04X     %s", i + 1, working.order[i],
-             working.title[i]);
-    fit(wx + 22, y + 3, ww - 45, buf, ink, 14);
-  }
-  const char *labels[] = {"Up", "Down", "Apply order", "Boot next",
-                          "Clear next"};
-  int w = (ww - 28) / 5;
-  for (int i = 0; i < 5; i++)
-    d_button(wx + 14 + w * i, wy + wh - 70, w - 4, labels[i],
-             i == 2 ? mint : ink, bios_allowed(B_UP + i));
-  fit(wx + 16, wy + wh - 35, ww - 32, bstatus, dim, 13);
-}
+#include "bios-view.h"
 static void bios_prompt(void) {
   int x = width / 2 - 238, y = height / 2 - 90;
   roundbox(x - 1, y - 1, 478, 182, 11, dim);
   roundbox(x, y, 476, 180, 11, panel);
   char buf[128];
-  if (bconfirm == B_ORDER)
+  if (bconfirm == B_SETUP)
+    strcpy(buf, setup_state ? "Cancel setup on next restart?"
+                            : "Open setup on the next restart?");
+  else if (bconfirm == B_TIMEOUT)
+    snprintf(buf, sizeof buf, "Set boot wait to %d seconds?", timeout_edit);
+  else if (bconfirm == B_OPTION)
+    snprintf(buf, sizeof buf, "%.50s  ->  %.50s", options_fw[fw_index].name,
+             fw_new);
+  else if (bconfirm == B_ORDER)
     snprintf(buf, sizeof buf, "Save order with %04X first?", working.order[0]);
   else if (bconfirm == B_CLEAR)
     strcpy(buf, "Clear the one-time boot selection?");
   else
     snprintf(buf, sizeof buf, "Boot %04X once on next startup?",
              working.order[bsel]);
-  text(x + 20, y + 10, buf, 18, ink, 0);
+  fit(x + 20, y + 10, 436, buf, ink, 18);
   text(x + 20, y + 44, "Writes firmware settings. Type UEFI to confirm.", 14,
        0xffbd84, 0);
   roundbox(x + 20, y + 79, 430, 30, 5, bg);

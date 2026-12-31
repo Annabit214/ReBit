@@ -1,8 +1,11 @@
 #!/bin/sh
-for field in bios_vendor bios_version bios_date board_name; do
+if [ "$#" -gt 0 ]; then exec /bin/rebit-firmware "$@"; fi
+for field in bios_vendor bios_version bios_date board_vendor board_name board_version; do
     printf '%s  ' "$field"
     cat "/sys/class/dmi/id/$field" 2>/dev/null || echo unknown
 done
+/bin/rebit-firmware
+echo "rebit-bios setup | cancel | set PROVIDER/KEY VALUE"
 if [ ! -d /sys/firmware/efi/efivars ]; then
     echo 'Legacy boot. Start in UEFI mode for boot variables.'
     exit 1

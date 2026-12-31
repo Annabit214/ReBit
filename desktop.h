@@ -27,7 +27,7 @@ static void settings_draw(void) {
   text(x + 54, y + 14, title, 16, ink, 0);
   const char *option =
       drives == BIOS
-          ? (show_board ? "Show motherboard model" : "Show firmware date")
+          ? (large_fw ? "Text size   /   Large" : "Text size   /   Standard")
       : drives == TERM ? (wheel_lines == 3 ? "Wheel scroll   /   3 lines"
                                            : "Wheel scroll   /   1 line")
       : drives == EDITOR
@@ -53,7 +53,7 @@ static void change_setting(int id) {
     settings = 0;
   if (id == SET_ONE) {
     if (drives == BIOS)
-      show_board = !show_board;
+      large_fw = !large_fw;
     if (drives == TERM)
       wheel_lines = 4 - wheel_lines;
     if (drives == EDITOR)

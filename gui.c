@@ -470,6 +470,10 @@ static void draw(void) {
 static void geometry(void) {
   ww = maximized ? width - 4 : clamp(width - 224, 456, 840);
   wh = maximized ? height - 58 : clamp(height * 59 / 100, 290, 580);
+  if (drives == BIOS && !maximized) {
+    ww = clamp(width - 80, 636, 1000);
+    wh = clamp(height - 132, 422, 612);
+  }
   wx = maximized ? 2 : savedX;
   wy = maximized ? 2 : savedY;
   if (drives != TERM)
@@ -507,7 +511,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.8\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.9\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -540,8 +544,10 @@ static void action(int id) {
   }
   switch (id) {
   case BIOS:
-    if (!windows[BIOS].opened)
+    if (!windows[BIOS].opened) {
+      btab = OVERVIEW;
       bios_load();
+    }
     raise_app(BIOS);
     break;
   case EDITOR:
@@ -733,9 +739,12 @@ static int pointer(void) {
     if (packet == 4 && b[3] && !modal && !menu && !prompt && !dialog &&
         !bconfirm && !settings && !hidden && inside(wx, wy, ww, wh)) {
       int delta = (int8_t)b[3] * (drives == TERM ? wheel_lines : 3);
-      if (drives == BIOS)
-        bios_select(bsel + delta);
-      else if (drives == DISK)
+      if (drives == BIOS) {
+        if (btab == BOOT_LIST)
+          bios_select(bsel + delta);
+        else
+          fw_scroll(delta);
+      } else if (drives == DISK)
         disk_select(sel + delta);
       else if (drives == EDITOR)
         editor_scroll(delta);
@@ -850,6 +859,12 @@ int main(void) {
   for (int i = 0; i < 5; i++) {
     drives = apps[i];
     geometry();
+    if (drives == BIOS) {
+      savedX = (width - ww) / 2;
+      savedY = (height - 52 - wh) / 2;
+      geometry();
+      continue;
+    }
     savedX = clamp((width - ww + 90) / 2 + i * 30, 0, width - ww - 2);
     savedY = clamp((height - 52 - wh) / 2 + (i - 1) * 46, 2, height - 56 - wh);
     geometry();
@@ -869,6 +884,11 @@ int main(void) {
     time_t now = time(NULL);
     if (now / 60 != last / 60)
       redraw = 1;
+    if (!hidden && drives == BIOS && btab == MONITOR && now / 3 != last / 3) {
+      fw_sensors();
+      fw_scroll(0);
+      redraw = 1;
+    }
     last = now;
     if (redraw)
       draw();
