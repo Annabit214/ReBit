@@ -15,11 +15,11 @@ echo 'Micro-Star International Co., Ltd.' > dmi/board_vendor
 echo 'A320M-A PRO (MS-7C51)' > dmi/board_name
 echo '1.30' > dmi/bios_version
 echo '11/08/2019' > dmi/bios_date
-# Version 1 header, one empty list, a 1428-byte Setup and SecureBoot.
+# Version 2 header, one empty list, a 1428-byte Setup and SecureBoot.
 {
-    printf 'RBH1\000\000\000\000\030\000\000\000\000\000\000\000'
+    printf 'RBH2\000\000\000\000\030\000\000\000\000\000\000\000'
     printf '\224\005\000\000'
-    head -c 24 /dev/zero
+    head -c 56 /dev/zero
     printf '\001\000\000\000'
     head -c 36 /dev/zero
     head -c 16 /dev/zero
@@ -42,7 +42,7 @@ if [ -f reference ]; then
 fi
 head -c 100 capture > short
 cp capture malformed
-printf '\000' | dd of=malformed bs=1 seek=104 conv=notrunc 2>/dev/null
+printf '\000' | dd of=malformed bs=1 seek=136 conv=notrunc 2>/dev/null
 for input in short malformed; do
     if "$tmp/decode" --preboot "$input" >/dev/null; then exit 1; else test "$?" = 1; fi
 done

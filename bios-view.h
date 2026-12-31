@@ -86,6 +86,9 @@ static void fw_list(void) {
            monitor ? "Hardware monitor" : "Firmware settings", count,
            monitor ? "sensors" : "options",
            fw_overflow && !monitor ? " (partial list)" : "");
+  if (monitor && count)
+    snprintf(buf, sizeof buf, "%d sensors    /    Page %d of %d", count,
+             1 + top / fw_rows(), 1 + (count - 1) / fw_rows());
   fit(wx + 22, wy + 101, ww - 44, buf, mint, 16);
   int x = wx + 16, w = ww - 32, split = w * 45 / 100;
   if (monitor) {
@@ -125,6 +128,33 @@ static void fw_list(void) {
       fit(left + 16, yy + 224, pw - 32, "Selected value", dim, 14);
       fit(left + 16, yy + 249, pw - 32, fw_new, 0xffcd97, 18);
     }
+  }
+  if (!count && !monitor) {
+    fit(wx + 22, wy + 140, ww - 44, board, ink, 19);
+    fit(wx + 22, wy + 170, ww - 44,
+        "No Linux settings driver. Explore readings or open firmware setup.",
+        dim, 15);
+    int stored = 0, live = 0;
+    for (int i = 0; i < cat_count; i++) {
+      if (!strcmp(catalog[i].value, "Unknown"))
+        continue;
+      stored += catalog[i].kind == 'I' || catalog[i].kind == 'L';
+      live += catalog[i].kind == 'P';
+    }
+    for (int j = 0; j < 3; j++) {
+      int yy = wy + 205 + j * 58;
+      roundbox(wx + 22, yy, ww - 44, 49, 8,
+               inside(wx + 22, yy, ww - 44, 49) ? 0x245266 : 0x19374c);
+      fit(wx + 37, yy + 13, ww - 250,
+          j == 0   ? "Stored values"
+          : j == 1 ? "Preboot"
+                   : "Setup options",
+          ink, 16);
+      snprintf(buf, sizeof buf, "%d known", j ? live : stored);
+      fit(wx + ww - 190, yy + 14, 135, j == 2 ? "Motherboard" : buf, mint, 15);
+      text(wx + ww - 47, yy + 14, ">", 16, mint, 0);
+    }
+    return;
   }
   if (!count) {
     fit(wx + 22, wy + 157, ww - 44,
@@ -226,8 +256,13 @@ static void bios_draw(void) {
            *tune_msg)
     status = tune_msg;
   else if (btab == MEMORY)
-    status = xmp ? "Only choices exposed by the driver are available."
-                 : "Firmware profiles can depend on the installed memory.";
+    status =
+        xpick == 1 ? "Profile 1 uses the kit's first preset for speed, timings "
+                     "and voltage."
+        : xpick == 2
+            ? "Profile 2 is an alternate preset, if present. It may be slower."
+            : "Profiles 1 and 2 are RAM presets. Disabled uses firmware "
+              "defaults.";
   else if (btab == COOLING)
     status =
         driver_curve
@@ -248,7 +283,7 @@ static void bios_draw(void) {
   else if (btab == ADVANCED && fw_pending)
     status = "A motherboard change is pending restart.";
   else if (btab == ADVANCED && !option_count)
-    status = "Only settings reported by the motherboard appear here.";
+    status = "Run rebit-bios probe for live profile and fan diagnostics.";
   else if (btab == SETUP && strncmp(bstatus, "Could not", 9))
     status = "This changes the next startup only. Restart separately.";
   int show_chip = (browsing() && btab != PREBOOT_TAB) || btab == OVERVIEW;

@@ -35,6 +35,11 @@ int main(void) {
   fw_sensors();
   assert(sensor_count == 1 && strstr(sensors_fw[0].label, "Gigabyte board") &&
          !strcmp(sensors_fw[0].value, "41.6 C"));
+  put("class/hwmon/hwmon0/fan10_input", "800", 3);
+  put("class/hwmon/hwmon0/fan2_input", "600", 3);
+  fw_sensors();
+  assert(sensor_count == 3 && sensors_fw[0].channel == 2 &&
+         sensors_fw[1].channel == 10 && !sensors_fw[2].fan);
   FIELD("type", "enumeration");
   FIELD("current_value", "low");
   FIELD("possible_values", "low;max");

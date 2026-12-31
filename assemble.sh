@@ -67,7 +67,7 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.5   /   Command guide
+ReBit 1.6   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
@@ -76,6 +76,8 @@ ReBit 1.5   /   Command guide
   rebit-bios            Firmware details and UEFI boot entries
   rebit-bios preboot    Firmware snapshot taken by GRUB (JSON)
   rebit-bios guide      Check one-time preboot guide availability
+  rebit-bios probe       Check profile visibility and fan callbacks
+  rebit-usb             Measure USB block activity for 10 seconds
   rebit-bios stats      Preboot counts and MSI page detection
   rebit-bios json       Live firmware values and unknown settings
   rebit-bios inspect    Read BIOS image or request a chip read
@@ -113,6 +115,8 @@ if [ -f /out/E7C51AMS.130 ]; then
     printf 'MSI 7C51 v1.30 reference\n%s\n' "$hash" > "$r/etc/msi-index"
     "$r/bin/rebit-image" /out/E7C51AMS.130 >> "$r/etc/msi-index"
 fi
+cp rebit-probe rebit-usb "$r/bin/"
+chmod +x "$r/bin/rebit-probe" "$r/bin/rebit-usb"
 cp rebit-bios "$r/bin/"
 chmod +x "$r/bin/rebit-bios"
 for tool in diskpart chkdsk; do

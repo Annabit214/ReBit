@@ -235,12 +235,20 @@ static int fw_set(FwOption *o, int index) {
          !strcmp(value, fresh.value);
 }
 typedef struct {
-  char label[120], value[50];
+  char label[120], value[50], source[64];
+  int fan, channel;
 } FwSensor;
 static FwSensor sensors_fw[96];
 static int sensor_count;
 static int sensor_cmp(const void *a, const void *b) {
-  return strcmp(((const FwSensor *)a)->label, ((const FwSensor *)b)->label);
+  const FwSensor *x = a, *y = b;
+  if (x->fan != y->fan)
+    return y->fan - x->fan;
+  int cmp = strcmp(x->source, y->source);
+  if (cmp)
+    return cmp;
+  return x->channel != y->channel ? x->channel - y->channel
+                                  : strcmp(x->label, y->label);
 }
 static void fw_sensors(void) {
   sensor_count = 0;
@@ -289,6 +297,12 @@ static void fw_sensors(void) {
         snprintf(label, sizeof label, "%s %s", fan ? "Fan" : "Sensor",
                  key + (fan ? 3 : 4));
       FwSensor *s = sensors_fw + sensor_count++;
+      s->fan = fan;
+      s->channel = atoi(key + (fan ? 3 : 4));
+      snprintf(s->source, sizeof s->source, "%s", source);
+      if (!strcmp(label, key))
+        snprintf(label, sizeof label, "%s %d", fan ? "Fan" : "Temperature",
+                 s->channel);
       snprintf(s->label, sizeof s->label, "%s   /   %s", source, label);
       if (fan)
         snprintf(s->value, sizeof s->value, "%ld RPM", v);

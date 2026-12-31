@@ -7,6 +7,8 @@ static char store_names[RB_STORES][115];
 static unsigned seen_store[RB_STORES];
 static void init_names(void) {
   for (unsigned i = 0; i < RB_STORES; i++) {
+    if (!rb_keys[i].name)
+      continue;
     const struct rb_guid *g = &rb_keys[i].guid;
     snprintf(store_names[i], sizeof store_names[i],
              "%s-%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",

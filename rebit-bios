@@ -1,4 +1,5 @@
 #!/bin/sh
+if [ "${1-}" = probe ]; then shift; exec /bin/rebit-probe "$@"; fi
 if [ "${1-}" = inspect ]; then shift; exec /bin/rebit-inspect "$@"; fi
 if [ "$#" -gt 0 ]; then exec /bin/rebit-firmware "$@"; fi
 for field in bios_vendor bios_version bios_date board_vendor board_name board_version; do

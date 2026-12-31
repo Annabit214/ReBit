@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.5 update notes](UPDATE-1.5.md)
+[ReBit 1.6 update notes](UPDATE-1.6.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -30,6 +30,10 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 ## BIOS and UEFI
 
+- **Stored values**, **Preboot** and **Other records** open by topic, then original firmware menu. Type to search across groups. Topic matching uses English names. Unknown records stay accessible.
+- **Memory** shows module counts and speeds when SMBIOS supplies them. Run `rebit-bios probe | less` to inspect profile visibility and fan callbacks. See [comparing two boots](FIRMWARE.md#comparing-two-boots).
+- **Sensors** groups fans first by source and numerical channel. Use Previous and Next to move by page.
+
 - **UEFI boot menu** offers experimental MSI A-XMP and fan firmware pages. See [preboot editing and restart destinations](FIRMWARE.md#experimental-preboot-editing). Run `rebit-bios stats` to check live matches. Reboot offers a one-time destination picker.
 
 - **Preboot** shows a read-only snapshot taken before Linux starts. Choose the UEFI USB entry and normal Desktop option. Search settings or select **Known only**. Use `rebit-bios preboot | less` to inspect the JSON. Refresh cannot take a new boot snapshot.
@@ -42,7 +46,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - **Sensors** reads available temperatures and fan speeds every three seconds while focused. Use the mouse wheel or Up and Down to scroll. Numbered channels retain their sensor numbers when the board gives no location.
 - **Boot options** lists ordered entries, the current boot and any one-time selection. Move an entry up or down and choose **Apply order**. **Reset order** discards staged changes. **Boot next** schedules a single boot. **Clear next** removes the override. **Set wait** changes the UEFI boot manager timeout to 0–60 seconds on supported firmware. This is separate from the GRUB menu timeout.
 - **Memory** and **Cooling** show XMP and CPU Fan1 controls when available. **Review → Apply** submits supported driver changes immediately after confirmation. Writes can partially succeed. **Review → Save guide** carries targets into the next normal ReBit UEFI startup on matching MSI firmware. Enter and save the values yourself in firmware. See [requirements](FIRMWARE.md#tuning-and-review).
-- **Board controls** lists options exposed through Linux firmware attributes. Select a row and use Previous or Next to preview an available value. Choose Stage, then Review and Apply. Type UEFI to confirm. Unsupported types, restricted options and settings with detected dependencies remain read-only. A blank list means no readable settings were found through this interface.
+- **Board controls** lists options exposed through Linux firmware attributes. Select a row and use Previous or Next to preview an available value. Choose Stage, then Review and Apply. Type UEFI to confirm. Unsupported types, restricted options and settings with detected dependencies remain read-only. When the driver is unavailable, shortcuts open stored readings, preboot data and Setup.
 - **Setup** requests entry into the motherboard's own menus on the next restart if supported. Type `UEFI` to confirm. Save work, then use Reboot. Some boards open a picker first. Select **EFI Firmware Setup** if offered. You can cancel the request before restarting. If unavailable, press the board's setup key at power-on. On the Gigabyte B550 Gaming X V2 this is Delete.
 - Firmware changes can affect boot and disk unlock. Keep recovery keys available. ReBit checks settings again before writing and reads the result back. Firmware may reject changes or require a restart. Inspect the native menus before retrying an unverified change.
 - Run `rebit-bios` for details and available choices. Use `rebit-bios setup`, `rebit-bios cancel` or `rebit-bios set 'PROVIDER/KEY' 'VALUE'` with an exact entry from the report. Root commands `efibootmgr -n ID`, `efibootmgr -N`, `efibootmgr -t SECONDS` and `efibootmgr -o ID,ID,...` write immediately. Use four-digit hexadecimal IDs and preserve every entry when reordering.
@@ -127,7 +131,8 @@ Boot Config, Drivers and BIOS Mod remain preview icons.
 ## Storage and limits
 
 - GRUB reads the kernel and compressed initramfs from USB. ReBit runs from RAM after boot. Files in the live root disappear at shutdown.
-- No automatic disk mounts or swap activation. Linux still probes devices and reads partition tables. The root shell has full write access. There is no write blocker.
+- Run `rebit-usb` for a ten-second USB read/write sample. No continuous monitoring. `rebit-usb check` probes for a single ReBit stick. Opening Reboot can briefly mount its ISO and EFI partition read-only. Choosing **ReBit USB / EFI loader** can create a firmware entry and sets BootNext once.
+- No automatic disk mounts at startup or swap activation. Linux still probes devices and reads partition tables. The root shell has full write access. There is no write blocker.
 - Includes USB mass storage, AHCI, NVMe, VirtIO block, ext4, Btrfs, FAT, exFAT and NTFS3 drivers. Check `/run/drivers.log` for load errors.
 - The GUI draws directly to a 32-bit RGB framebuffer (640×480 minimum) using FreeType, DejaVu Sans Mono and libvterm. Use `cat /proc/partitions` for the full kernel list.
 - No networking service, installer, or persistent overlay. Use only on trusted machines. This is an early prototype.

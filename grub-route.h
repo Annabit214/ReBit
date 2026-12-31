@@ -26,6 +26,7 @@ struct route {
 };
 static unsigned word(const uint8_t *p) { return p[0] + 256u * p[1]; }
 static unsigned pkglen(const uint8_t *p) { return word(p) + 65536u * p[2]; }
+#include "discovered.h"
 static int usable_path(const uint8_t *p, unsigned n) {
   if (n > 256)
     return 0;
@@ -70,6 +71,8 @@ static void read_routes(struct route *r, const uint8_t *data, size_t n) {
           if (q[0] == 0x24 && l > 23 && !q[l - 1] && word(q + 20)) {
             for (unsigned i = 0; i < RB_STORES; i++) {
               const char *name = rb_keys[i].name;
+              if (!name)
+                continue;
               unsigned t = 0;
               while (name[t])
                 t++;

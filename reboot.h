@@ -5,8 +5,9 @@ typedef struct {
   int id;
   char name[172];
 } RestartTarget;
-static RestartTarget targets[131];
+static RestartTarget targets[133];
 static int n_targets, picked, expanded, r_top;
+static char stick[128];
 static char restart_error[140];
 static BootInfo restart_info;
 static int restart_setup;
@@ -63,12 +64,39 @@ static void restart_open(void) {
   }
   if (restart_setup == 0)
     targets[n_targets++] = (RestartTarget){-2, "BIOS / UEFI setup"};
-  if (!readable)
+  *stick = 0;
+  if (access(EFI_ROOT, F_OK) == 0 && restart_setup != 1) {
+    FILE *pipe = popen("/bin/rebit-usb check 2>>/run/rebit-efi.log", "r");
+    if (pipe) {
+      int ok = fgets(stick, sizeof stick, pipe) && strchr(stick, '\n');
+      if (pclose(pipe) || !ok)
+        *stick = 0;
+      stick[strcspn(stick, "\n")] = 0;
+    }
+  }
+  // A boot-menu launch can leave BootCurrent outside BootOrder.
+  uint16_t cur;
+  if (efi_value("BootCurrent", &cur, 2) == 2) {
+    int listed = 0;
+    for (int j = 0; readable && j < restart_info.count; j++)
+      listed |= restart_info.order[j] == cur;
+    unsigned char data[16384];
+    int usb;
+    int n = boot_data(cur, data);
+    if (readable && !listed && active_entry(data, n, &usb) && usb &&
+        same_origin(cur, data, n)) {
+      if (!restart_info.has_next)
+        picked = n_targets;
+      targets[n_targets++] =
+          (RestartTarget){cur, "ReBit USB   /   Current USB boot entry"};
+    }
+  }
+  if (!readable && !*stick)
     return;
   if (restart_info.has_next)
     snprintf(targets[0].name, sizeof targets[0].name,
              "Keep scheduled boot  /  %04X", restart_info.next);
-  for (int i = 0; i < restart_info.count; i++) {
+  for (int i = 0; readable && i < restart_info.count; i++) {
     unsigned char data[16384];
     int id = restart_info.order[i], usb;
     int n = boot_data(id, data);
@@ -84,6 +112,12 @@ static void restart_open(void) {
              origin ? (usb ? "ReBit USB   /   " : "Current boot   /   ") : "",
              id, restart_info.title[i]);
   }
+  if (*stick && (!picked || restart_info.has_next)) {
+    RestartTarget *t = targets + n_targets++;
+    t->id = -3;
+    snprintf(t->name, sizeof t->name, "ReBit USB   /   %.8s   /   EFI loader",
+             stick);
+  }
 }
 static int restart_prepare(void) {
   int id = targets[picked].id;
@@ -94,6 +128,13 @@ static int restart_prepare(void) {
       (id >= 0 && (!bios_read(&current) ||
                    memcmp(&current, &restart_info, sizeof current)))) {
     strcpy(restart_error, "Boot options changed. Cancel and reopen Reboot.");
+    return 0;
+  }
+  if (id == -3) {
+    if (*stick && dm_tool((char *[]){"/bin/rebit-usb", "next", stick, NULL}, 0))
+      return 1;
+    strcpy(restart_error,
+           "USB boot failed. See /run/rebit-efi.log or use F11.");
     return 0;
   }
   if (id == -2) {
@@ -160,6 +201,8 @@ static int restart_box(int draw_it) {
   } else if (draw_it) {
     const char *hint =
         *restart_error ? restart_error
+        : targets[picked].id == -3
+            ? "Adds or reuses an EFI entry. Boot order stays unchanged."
         : targets[picked].id == -2
             ? "Opens setup only. No tuning drafts are transferred."
         : targets[picked].id >= 0

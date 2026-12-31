@@ -1,0 +1,77 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Never poll media in the background. Only explicit boot checks read the stick.
+set -eu
+usb() {
+    case "$(readlink -f "$1")" in */usb[0-9]*/*) return 0;; *) return 1;; esac
+}
+sample() {
+    for d in /sys/block/sd*; do
+        usb "$d" || continue
+        read -r reads _ sectors _ writes _ written rest < "$d/stat" || continue
+        echo "${d##*/} $(cat "$d/diskseq") $reads $sectors $writes $written"
+    done
+}
+case ${1-} in
+''|activity)
+    before=$(sample)
+    [ -n "$before" ] || { echo 'No USB disks detected.'; exit 1; }
+    echo 'Sampling USB disk activity for 10 seconds...'
+    sleep 10
+    sample | awk -v b="$before" 'BEGIN {
+      n=split(b,l,"\n"); for(i=1;i<=n;i++){split(l[i],v," "); a[v[2]]=v[3];r[v[2]]=v[4];w[v[2]]=v[6];c[v[2]]=v[5]}
+    } $2 in a {print $1, $3-a[$2],"reads",($4-r[$2])/2,"KiB /", $5-c[$2],"writes",($6-w[$2])/2,"KiB"; matched++}
+    END {if (!matched) print "USB disk disconnected or replaced."}'
+    exit;;
+check|next) ;;
+*) echo 'rebit-usb [activity | check | next]'; exit 1;;
+esac
+# The hybrid image has an ISO volume and an embedded GPT EFI partition.
+tmp=$(mktemp -d)
+trap 'rmdir "$tmp"' EXIT
+disk=
+for d in /sys/block/sd*; do
+    usb "$d" || continue
+    node=/dev/${d##*/}
+    [ "$(blkid -p -s LABEL -o value "$node" 2>/dev/null)" = REBIT ] || continue
+    esp=${node}2
+    [ -b "$esp" ] || continue
+    part=$(blkid -p -s PART_ENTRY_UUID -o value "$esp" 2>/dev/null) || continue
+    echo "$part" | grep -Eq '^[0-9a-fA-F-]{36}$' || continue
+    mount -t iso9660 -o ro,nodev,nosuid,noexec "$node" "$tmp" || continue
+    valid=0
+    if [ -s "$tmp/boot/root.xz" ] && [ -s "$tmp/boot/linux" ] && [ -s "$tmp/boot/rebithii.mod" ]; then valid=1; fi
+    umount "$tmp" || exit 1
+    [ "$valid" = 1 ] || continue
+    mount -t vfat -o ro,nodev,nosuid,noexec "$esp" "$tmp" || continue
+    valid=0
+    if [ -s "$tmp/efi/boot/bootx64.efi" ]; then valid=1; fi
+    umount "$tmp" || exit 1
+    [ "$valid" = 1 ] || continue
+    [ -z "$disk" ] || { echo 'Multiple ReBit USBs. Connect only one.'; exit 1; }
+    disk=$node
+    uuid=$part
+    seq=$(cat "$d/diskseq")
+done
+[ -n "$disk" ] || { echo 'No verified ReBit USB with a GPT EFI loader.'; exit 1; }
+echo "$disk $uuid $seq"
+[ "$1" = next ] || exit 0
+[ "$#" = 2 ] && [ "$2" = "$disk $uuid $seq" ] || { echo 'Recheck the USB in Reboot.'; exit 1; }
+[ "$(cat /sys/block/"${disk##*/}"/diskseq)" = "$seq" ] || exit 1
+find_id() {
+    efibootmgr -v | awk -v u="$uuid" '
+    /^Boot[0-9A-Fa-f]+\* +ReBit USB[[:space:]]/ {
+      s=tolower($0)
+      slash=sprintf("%c",92)
+      path=slash "efi" slash "boot" slash "bootx64.efi"
+      if(index(s,"hd(2,gpt," tolower(u) ",") && (substr(s,length(s)-length(path))=="/" path || index(s,"/file(" path ")"))) print substr($1,5,4)
+    }'
+}
+id=$(find_id)
+if [ -z "$id" ]; then
+    efibootmgr -C -d "$disk" -p 2 -L 'ReBit USB' -l '\EFI\BOOT\BOOTX64.EFI' || exit 1
+    id=$(find_id)
+fi
+echo "$id" | grep -Eq '^[0-9a-fA-F]{4}$' && [ "${#id}" = 4 ] || exit 1
+efibootmgr -n "$id"
+efibootmgr | grep -qi "^BootNext: $id$"

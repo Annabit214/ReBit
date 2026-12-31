@@ -48,18 +48,95 @@ static int choice_index(FwOption *o, const char *want) {
       return i;
   return -1;
 }
+static char memory_details[136], profile_source[120], fan_support[156];
+static void memory_info(void) {
+  unsigned installed = 0, rate = 0, rated = 0;
+  int mixed = 0;
+  for (int i = 0; i < 128; i++) {
+    char path[120];
+    snprintf(path, sizeof path, "/sys/firmware/dmi/entries/17-%d/raw", i);
+    FILE *f = fopen(path, "rb");
+    if (!f)
+      break;
+    unsigned char b[36];
+    int n = fread(b, 1, sizeof b, f);
+    fclose(f);
+    if (n < 23 || b[0] != 17 || b[1] < 23 || (!b[12] && !b[13]) ||
+        (b[12] == 255 && b[13] == 255))
+      continue;
+    unsigned max = b[21] + 256 * b[22],
+             current = n >= 34 && b[1] >= 34 ? b[32] + 256 * b[33] : 0;
+    if (installed && (max != rated || current != rate))
+      mixed = 1;
+    installed++;
+    rate = current;
+    rated = max;
+  }
+  if (!installed) {
+    strcpy(memory_details, "No module speed reported by SMBIOS");
+    return;
+  }
+  snprintf(memory_details, sizeof memory_details, "%u module%s%s", installed,
+           installed == 1 ? "" : "s", mixed ? "    /    Mixed speeds" : "");
+  if (!mixed && rate && rate != 65535)
+    snprintf(memory_details + strlen(memory_details), 55,
+             "    /    %u MT/s configured", rate);
+  if (!mixed && rated && rated != 65535)
+    snprintf(memory_details + strlen(memory_details), 48,
+             "    /    %u MT/s rated", rated);
+}
 static const char *snapshot_value(const char *name) {
   const char *v = NULL;
+  int best = 0, ambiguous = 0;
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
-    if ((r->kind != 'P' && r->kind != 'I') || strcasecmp(name, r->name) ||
-        !strcmp(r->value, "Unknown"))
+    if ((r->kind != 'P' && r->kind != 'I') || strcasecmp(r->name, name) ||
+        !strcmp(r->value, "Unknown") || strstr(r->info, "  /  hidden "))
       continue;
-    if (v && strcmp(v, r->value))
-      return NULL;
-    v = r->value;
+    int rank = r->kind == 'I'                         ? 1
+               : strstr(r->info, "MSI reference map") ? 2
+               : strstr(r->info, "  /  candidate ")   ? 4
+                                                      : 3;
+    if (rank > best) {
+      best = rank;
+      v = r->value;
+      ambiguous = 0;
+    } else if (rank == best && strcmp(v, r->value))
+      ambiguous = 1;
   }
-  return v;
+  return ambiguous ? NULL : v;
+}
+static const char *profile_reading(void) {
+  CatalogRow *match = NULL;
+  int choices = 0, unknown = 0;
+  strcpy(profile_source, "Stored reading");
+  for (int i = 0; i < cat_count; i++) {
+    CatalogRow *r = catalog + i;
+    if (r->kind != 'P' ||
+        !(strcasestr(r->name, "xmp") || strcasestr(r->name, "expo") ||
+          strcasestr(r->name, "memory profile") ||
+          strcasestr(r->name, "d.o.c.p")) ||
+        (!strstr(r->info, "  /  Choice  /  ") &&
+         !strstr(r->info, "  /  Checkbox  /  ")) ||
+        strstr(r->info, "MSI reference map"))
+      continue;
+    if (strstr(r->info, "  /  candidate ")) {
+      match = r;
+      choices++;
+    } else if (!strstr(r->info, "  /  hidden "))
+      unknown++;
+  }
+  if (choices == 1 && !unknown) {
+    const char *id = question(match->info);
+    snprintf(profile_source, sizeof profile_source, "Likely %.5s   /   %.48s",
+             id ? id : "", match->name);
+    return match->value;
+  }
+  if (choices || unknown) {
+    strcpy(profile_source, "Selector unresolved");
+    return NULL;
+  }
+  return snapshot_value("A-XMP");
 }
 static int temp_choice(int i, int n) {
   char v[16];
@@ -86,7 +163,10 @@ static void tune_load(void) {
   guide_waiting = guide_pending();
   FwOption *a = unique_option("A-XMP"), *b = unique_option("XMP");
   xmp = a && b ? NULL : a ? a : b;
-  const char *v = xmp ? xmp->value : snapshot_value("A-XMP");
+  memory_info();
+  const char *v = xmp ? xmp->value : profile_reading();
+  if (xmp)
+    strcpy(profile_source, "Board driver");
   snprintf(xread, sizeof xread, "%s", v ? v : "Unknown / multiple");
   if (xmp && xmp->editable)
     while (xcount < 16 && fw_choice(xmp, xcount, profiles[xcount]))
@@ -138,8 +218,22 @@ static void tune_load(void) {
     driver_curve = curve_read = 0;
   if (!driver_curve) {
     const char *mode = snapshot_value("CPU Fan1 fan type select");
-    if (!mode || strcmp(mode, "PWM Mode"))
+    const char *smart = snapshot_value("CPU Fan1 Smart Fan Control");
+    if (!mode || strcasecmp(mode, "PWM Mode") ||
+        (smart && !strcasecmp(smart, "Disabled")))
       curve_read = 0;
+    strcpy(
+        fan_support,
+        !mode ? "Fan mode unavailable. Run rebit-bios probe for live controls."
+        : strcasecmp(mode, "PWM Mode")
+            ? "No PWM curve for this mode. Check the fan type in setup."
+        : smart && !strcasecmp(smart, "Disabled")
+            ? "Smart Fan is disabled in setup."
+        : !curve_read
+            ? "Incomplete or invalid PWM points. Run rebit-bios probe."
+        : !(page_mask & 2)
+            ? "Stored PWM only. No compatible firmware page or driver."
+            : "Guide only. Enter the points in the firmware monitor to save.");
   }
 
   memcpy(baseline_temp, temps, sizeof temps);
@@ -349,33 +443,27 @@ static void tune_view(int *hit) {
       fit(x + 18, y + 9, w - 36, "Installed memory", mint, 15);
       fit(x + 18, y + 34, w - 36, memory_fw, ink, 18);
       if (!compact)
-        fit(x + 18, y + 67, w - 36, cpu_fw, dim, 14);
+        fit(x + 18, y + 67, w - 36, memory_details, dim, 14);
     }
     y += h + 12;
     int available = xmp || ((page_mask & 1) && !guide_waiting);
     if (!hit) {
       roundbox(x, y, w, bottom - y, 10, panel);
-      fit(x + 16, y + 10, w - 34, "XMP   /   Memory profile", ink, 18);
-      snprintf(buf, sizeof buf, "%s    /    %s",
-               xmp             ? "Driver"
-               : page_mask & 1 ? "Preboot guide"
-                               : "Stored reading",
-               xread);
+      fit(x + 16, y + 10, w - 34, "Memory profile   /   XMP & EXPO", ink, 18);
+      snprintf(buf, sizeof buf, "%s    /    %s", profile_source, xread);
       fit(x + 16, y + 40, w - 32, buf, dim, 15);
     }
     if (!available) {
       if (!hit) {
         fit(x + 16, y + 75, w - 32,
             guide_waiting ? "Guide saved. Boot this USB to continue."
-                          : "No writable driver or matching MSI page detected.",
+                          : "Read only. No compatible driver or firmware page.",
             0xffcd97, 15);
         if (!compact)
           fit(x + 16, y + 113, w - 32,
-              "Stored selectors may be inactive. Check capability with "
-              "rebit-bios stats.",
-              dim, 15);
+              "Run rebit-bios probe to inspect live selectors.", dim, 15);
       }
-      BTN(x + 12, bottom - 42, 144, "Find XMP", B_XLOOKUP, 1, 0);
+      BTN(x + 12, bottom - 42, 144, "Find profile", B_XLOOKUP, 1, 0);
       BTN(x + 164, bottom - 42, 155, "Open setup", B_TAB + SETUP, 1, 0);
       return;
     }
@@ -396,6 +484,7 @@ static void tune_view(int *hit) {
               : "Guide only. Enter the selected profile in firmware after "
                 "reboot.",
           0xffcd97, 15);
+    BTN(x + 12, bottom - 42, 144, "Find profile", B_XLOOKUP, 1, 0);
     BTN(x + w - 176, bottom - 42, 160, "Stage profile", B_XADD,
         strcmp(profiles[xpick], xread), 1);
     return;
@@ -409,9 +498,7 @@ static void tune_view(int *hit) {
       fit(x + 16, y + 39, w - 32,
           driver_curve ? "Driver control. Lower thresholds or raise speed "
                          "where supported."
-          : curve_read ? "Stored fan points. Verify active mode in firmware."
-                       : "No verified PWM points. The controller may use DC "
-                         "mode or private data.",
+                       : fan_support,
           dim, 15);
   }
   if (!curve_read) {

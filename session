@@ -2,7 +2,7 @@
 export HOME=/root TERM=linux
 cd /root
 clear
-printf '\n  \033[96m>>  ReBit\033[0m   /   LIVE SYSTEM     1.5\n\n'
+printf '\n  \033[96m>>  ReBit\033[0m   /   LIVE SYSTEM     1.6\n\n'
 printf '  gui       Desktop               rebit-help Command guide\n  fdisk -l  List disks            poweroff   Shut down\n\n'
 printf '  RAM session  |  No automatic disk mounts  |  Root access\n\n'
 export PS1='\[\033[96m\]rebit\[\033[0m\] \w # '

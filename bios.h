@@ -215,9 +215,12 @@ static void fw_scroll(int delta) {
     fw_top = clamp(fw_top, fw_index - fw_rows() + 1, fw_index);
     fw_pick = -1;
   }
-  if (btab == MONITOR)
-    mon_top = clamp(mon_top + delta, 0,
-                    sensor_count > fw_rows() ? sensor_count - fw_rows() : 0);
+  if (btab == MONITOR) {
+    int step = fw_rows();
+    mon_top = clamp(mon_top / step + (delta > 0) - (delta < 0), 0,
+                    sensor_count ? (sensor_count - 1) / step : 0) *
+              step;
+  }
 }
 static void bios_select(int index) {
   if (!working.count)
@@ -339,12 +342,16 @@ static void bios_action(int id) {
     return;
   }
   if (id == B_XLOOKUP) {
-    btab = IMAGE_TAB;
+    btab = PREBOOT_TAB;
     cat_known_only = 0;
-    strcpy(cat_query, "XMP");
+    strcpy(cat_query, strcasestr(profile_source, "EXPO")      ? "EXPO"
+                      : strcasestr(profile_source, "D.O.C.P") ? "D.O.C.P"
+                      : strcasestr(profile_source, "memory profile")
+                          ? "memory profile"
+                          : "XMP");
     cat_filter();
     if (!cat_hits) {
-      btab = PREBOOT_TAB;
+      btab = IMAGE_TAB;
       cat_filter();
     }
     return;
@@ -497,6 +504,14 @@ static int content_hit(void) {
       if (x >= ww - 274 && x < ww - 234)
         return B_MINUS;
     }
+  }
+  if (btab == ADVANCED && !option_count) {
+    if (x >= 22 && x < ww - 22 && y >= 205 && y < 205 + 3 * 58 &&
+        (y - 205) % 58 < 49) {
+      int dest[] = {IMAGE_TAB, PREBOOT_TAB, SETUP};
+      return B_TAB + dest[(y - 205) / 58];
+    }
+    return -1;
   }
   if (btab == ADVANCED && x >= 16 && x < 16 + (ww - 32) * 45 / 100 - 9 &&
       y >= 134 && y < 134 + fw_rows() * row_height() &&

@@ -77,10 +77,11 @@ static int dm_tool(char *const args[], int confirm) {
   close(input[1]);
   pid_t child = fork();
   if (!child) {
-    int logfd =
-        open(!strcmp(args[0], "/usr/sbin/efibootmgr") ? "/run/rebit-efi.log"
-                                                      : "/run/rebit-resize.log",
-             O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    int logfd = open((!strcmp(args[0], "/usr/sbin/efibootmgr") ||
+                      !strcmp(args[0], "/bin/rebit-usb"))
+                         ? "/run/rebit-efi.log"
+                         : "/run/rebit-resize.log",
+                     O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
     if (logfd < 0 || dup2(input[0], 0) < 0 || dup2(logfd, 1) < 0 ||
         dup2(logfd, 2) < 0)
       _exit(126);

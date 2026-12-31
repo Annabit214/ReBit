@@ -1,0 +1,70 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Only live form metadata and selected readings. No firmware requests here.
+set -eu
+index=/run/preboot-index
+[ -r "$index" ] || { echo 'Start ReBit in UEFI mode with the firmware reader.'; exit 1; }
+case "${1-}" in
+'') mode=summary;;
+save|compare) mode=$1; [ "$#" = 2 ] && [ "${2#/}" != "$2" ] || { echo 'Specify an absolute file path.'; exit 2; };;
+*) echo 'rebit-bios probe [save /path | compare /path]'; exit 2;;
+esac
+previous=/dev/null
+if [ "$mode" = compare ]; then
+    [ -f "$2" ] && [ "$(stat -c %s "$2")" -le 4194304 ] || exit 2
+    previous=$2
+fi
+report() {
+awk -F '\t' -v mode="$mode" '
+FILENAME==ARGV[1] {
+ if(FNR==1 && $0!="ReBit probe 1"){bad=1;exit 2}
+ if(NF==5){old[$1]=$4;seen[$1]++}
+ next
+}
+$1=="P" && $4!~/MSI reference map/ && tolower($2)!~/secret|password|credential|token/ {
+ split($4,d,"  /  ")
+ if(d[4]!~/^(hidden|candidate|unknown) /)next
+ q=substr(d[1],length(d[1])-4)
+ split(d[5],parts," "); key=parts[1] "-" q
+ value=$5==""?"?":$5
+ if(mode=="save") {print key "\t" $2 "\t" d[4] "\t" value "\t" $3; next}
+ names[key]=$2;values[key]=value;states[key]=d[4];times[key]++
+ if(mode=="compare")next
+ name=tolower($2)
+ mem=name~/xmp|expo|memory profile|d[.]o[.]c[.]p/
+ if(mem && d[2]~/Choice|Checkbox/) {
+   if(d[4]~/^candidate /){num++;pick=q "  " $2 "  " value "  " d[4]}
+   if(d[4]~/^unknown /)maybe++
+ }
+ if(mem || d[4]~/callback/) {
+   print q, $2, "=",value," /",d[4]
+   sub(/  Help:.*/,"",d[5]); sub(/  [|].*/,"",d[5]); sub(/^[^ ]+/,"",d[5])
+   if(length(d[5]))print "  Gates" d[5]
+ }
+ n++
+}
+END {
+ if(bad)exit 2
+ if(mode=="save")exit
+ if(mode=="compare"){
+   for(key in names) {
+     if(times[key]!=1 || seen[key]!=1 || old[key]=="?" || values[key]=="?"){skipped++;continue}
+     if(old[key]!=values[key]) {print substr(key,length(key)-4),names[key],old[key],"->",values[key],states[key];changed++}
+     checked++
+   }
+   print checked+0,"comparable,",changed+0,"changed,",skipped+0,"unmatched or unknown"
+   exit
+ }
+ print n+0,"live tuning fields. Gate T means the restriction applies."
+ if(num==1 && !maybe)print "Likely selector:",pick
+ else print "Selector unresolved.",num+0,"candidates,",maybe+0,"unknown."
+ print "Callback flags describe requests only. No callback or writes attempted."
+}' "$previous" "$index"
+}
+if [ "$mode" = save ]; then
+    umask 077
+    set -C
+    { echo 'ReBit probe 1'; report; } > "$2"
+else
+    report
+fi

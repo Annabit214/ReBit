@@ -67,10 +67,13 @@ static char *snapshot(size_t *length) {
   }
   h->status = status;
   struct route routes[RB_STORES] = {0};
+  discover((const uint8_t *)(h + 1), h->hii);
   read_routes(routes, (const uint8_t *)(h + 1), h->hii);
   struct routing *router = grub_efi_locate_protocol(&routing_guid, NULL);
   unsigned count = 0;
   for (unsigned i = 0; i < RB_KEYS; i++) {
+    if (!rb_keys[i].name)
+      continue;
     if (i < RB_STORES && extract(router, routes + i, i, out)) {
       h->length[i] = routes[i].size;
       h->routed |= 1u << i;
@@ -99,13 +102,15 @@ static char *snapshot(size_t *length) {
 static struct proc_entry entry = {NULL, NULL, "rebit-hii", snapshot};
 void grub_mod_init(void *mod) {
   (void)mod;
-  guide_command=grub_register_command_prio("rebit_guide",show_guide,"","Show a reviewed plan",0);
+  guide_command = grub_register_command_prio("rebit_guide", show_guide, "",
+                                             "Show a reviewed plan", 0);
   forms_command = grub_register_command_prio("rebit_forms", open_form, "PAGE",
                                              "Open a published UEFI form", 0);
   grub_list_push(&grub_procfs_entries, &entry);
 }
 void grub_mod_fini(void) {
-  if(guide_command)grub_unregister_command(guide_command);
+  if (guide_command)
+    grub_unregister_command(guide_command);
   if (forms_command)
     grub_unregister_command(forms_command);
   grub_list_remove(&entry);

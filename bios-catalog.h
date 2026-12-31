@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Immutable view. Index rows never share identifiers with write actions.
+#include "topics.h"
 #include <json-c/json.h>
+static int topic_open[TAB_COUNT][TOPICS], topic_count[TOPICS];
 static pid_t probe_pid;
 static char probe_status[150];
 typedef struct {
   char kind;
-  int open, items;
+  int open, items, topic;
   char *name, *menu, *info, *value;
 } CatalogRow;
 static CatalogRow *catalog;
@@ -27,6 +29,8 @@ static const char *cat_origin(CatalogRow *r) {
 }
 static int cat_cmp(const void *aa, const void *bb) {
   CatalogRow *a = (CatalogRow *)aa, *b = (CatalogRow *)bb;
+  if (a->topic != b->topic)
+    return a->topic - b->topic;
   if (a->kind != b->kind)
     return b->kind - a->kind;
   int m = strcmp(a->menu, b->menu);
@@ -90,13 +94,15 @@ static void cat_filter(void) {
   cat_detail = cat_known = cat_total = cat_hits = cat_top = cat_pos = 0;
   cat_uefi = cat_meta = cat_other = 0;
   int group = -1;
+  memset(topic_count, 0, sizeof topic_count);
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
     if ((r->kind == 'T' || r->kind == 'U' ? TRUNCATED
          : r->kind == 'P'                 ? PREBOOT_TAB
                                           : IMAGE_TAB) != btab)
       continue;
-    if (group < 0 || catalog[group].kind != r->kind ||
+    if (group < 0 || catalog[group].topic != r->topic ||
+        catalog[group].kind != r->kind ||
         strcmp(catalog[group].menu, r->menu)) {
       group = i;
       r->items = 0;
@@ -104,14 +110,19 @@ static void cat_filter(void) {
     int known = strcmp(r->value, "Unknown") != 0;
     if (!known && cat_known_only && values_tab())
       continue;
-    if (*cat_query && !strcasestr(r->value, cat_query) &&
-        !strcasestr(r->menu, cat_query) && !strcasestr(r->name, cat_query) &&
-        !strcasestr(r->info, cat_query))
+    if (*cat_query && !strcasestr(topics[r->topic].name, cat_query) &&
+        !strcasestr(r->value, cat_query) && !strcasestr(r->menu, cat_query) &&
+        !strcasestr(r->name, cat_query) && !strcasestr(r->info, cat_query))
       continue;
-    if (!catalog[group].items++)
-      results[cat_hits++] = -group - 1;
-    if (catalog[group].open || *cat_query || cat_known_only)
-      results[cat_hits++] = i;
+    int t = r->topic;
+    if (!topic_count[t]++ && !*cat_query)
+      results[cat_hits++] = -CATEGORY - 1 - t;
+    if (*cat_query || topic_open[btab][t]) {
+      if (!catalog[group].items++)
+        results[cat_hits++] = -group - 1;
+      if (catalog[group].open || *cat_query)
+        results[cat_hits++] = i;
+    }
     cat_total++;
     cat_known += known;
     if (r->kind == 'U')
@@ -131,13 +142,16 @@ static void cat_enter(void) {
     cat_detail = !cat_detail;
     return;
   }
-  if (*cat_query || cat_known_only) {
+  if (*cat_query) {
     cat_move(1);
     cat_detail = 1;
     return;
   }
   int pos = cat_pos, top = cat_top;
-  catalog[-1 - i].open ^= 1;
+  if (i < -CATEGORY)
+    topic_open[btab][-CATEGORY - 1 - i] ^= 1;
+  else
+    catalog[-1 - i].open ^= 1;
   cat_filter();
   cat_top = top;
   cat_move(pos);
@@ -166,7 +180,13 @@ static void cat_add(char kind, const char *name, const char *menu,
     cat_partial = 1;
     return;
   }
-  CatalogRow r = {kind,         0, 0, strdup(name), strdup(menu), strdup(info),
+  CatalogRow r = {kind,
+                  0,
+                  0,
+                  topic_for(name, menu),
+                  strdup(name),
+                  strdup(menu),
+                  strdup(info),
                   strdup(value)};
   if (!r.name || !r.menu || !r.info || !r.value) {
     free(r.name);
@@ -189,7 +209,7 @@ static void cat_load(void) {
   if (!catalog)
     catalog = calloc(36864, sizeof *catalog);
   if (!results)
-    results = calloc(73728, sizeof *results);
+    results = calloc(3 * CATEGORY, sizeof *results);
   strcpy(preboot_status, "Reader unavailable");
 
   strcpy(cat_source, "Reader unavailable");
@@ -308,14 +328,25 @@ static void cat_draw(void) {
        i++) {
     int n = results[i + cat_top], top = wy + 139 + i * row_height(),
         active = i + cat_top == cat_pos;
+    if (n < -CATEGORY) {
+      int t = -CATEGORY - 1 - n;
+      int over = inside(x, top, w, row_height() - 3);
+      roundbox(x, top, w, row_height() - 3, 6,
+               active || over ? 0x245266 : 0x183149);
+      text(x + 13, top + 5, topic_open[btab][t] ? "-" : "+", 17, mint, 0);
+      fit(x + 40, top + 5, w - 175, topics[t].name, ink, fw_font());
+      snprintf(buf, sizeof buf, "%d record%s", topic_count[t],
+               topic_count[t] == 1 ? "" : "s");
+      fit(x + w - 115, top + 6, 111, buf, mint, 14);
+      continue;
+    }
     CatalogRow *r = catalog + (n < 0 ? -1 - n : n);
     int hover = inside(x, top, w, row_height() - 3);
     if (n < 0) {
-      roundbox(x, top, w, row_height() - 3, 6,
-               active || hover ? 0x245266 : 0x1b354b);
-      text(x + 14, top + 5, r->open || *cat_query || cat_known_only ? "-" : "+",
-           17, mint, 0);
-      fit(x + 40, top + 5, w * 57 / 100 - 48, r->menu, ink, fw_font());
+      roundbox(x + 16, top, w - 16, row_height() - 3, 6,
+               active || hover ? 0x245266 : 0x142639);
+      text(x + 27, top + 5, r->open || *cat_query ? "-" : "+", 17, mint, 0);
+      fit(x + 52, top + 5, w * 57 / 100 - 60, r->menu, ink, fw_font());
       fit(x + w * 57 / 100, top + 6, w * 43 / 100 - 80, cat_origin(r), dim, 14);
       snprintf(buf, sizeof buf, "%d", r->items);
       text(x + w - 40, top + 6, buf, 15, mint, 1);
@@ -324,11 +355,12 @@ static void cat_draw(void) {
         roundbox(x + 24, top, w - 24, row_height() - 3, 5, 0x21475a);
       box(x + 18, top, 2, row_height(), 0x305068);
       const char *q = question(r->info);
-      if (q && strcasestr(r->name, "XMP")) {
+      if (q &&
+          (strcasestr(r->name, "XMP") || !strncmp(r->name, "String #", 8))) {
         snprintf(buf, sizeof buf, "%s    /    %.5s", r->name, q);
-        fit(x + 42, top + 5, w * 64 / 100 - 50, buf, ink, fw_font());
+        fit(x + 62, top + 5, w * 64 / 100 - 70, buf, ink, fw_font());
       } else
-        fit(x + 42, top + 5, w * 64 / 100 - 50, r->name, ink, fw_font());
+        fit(x + 62, top + 5, w * 64 / 100 - 70, r->name, ink, fw_font());
       fit(x + w * 64 / 100, top + 5, w * 36 / 100 - 42,
           values_tab() ? r->value : "View record",
           strcmp(r->value, "Unknown") ? mint : dim, fw_font());
@@ -362,13 +394,18 @@ static void cat_draw(void) {
   }
   y = wy + wh - 87;
   roundbox(x, y - 4, w, 39, 7, 0x172b40);
-  if (cat_hits && results[cat_pos] < 0) {
+  if (cat_hits && results[cat_pos] < -CATEGORY) {
+    int t = -CATEGORY - 1 - results[cat_pos];
+    fit(x + 8, y + 2, w - 265, topics[t].name, mint, 15);
+    fw_button(x + w - 253, y, 90, topic_open[btab][t] ? "Close" : "Open", 1, 0);
+    strcpy(cat_footer, "Read only    /    Topic, firmware menu, setting");
+  } else if (cat_hits && results[cat_pos] < 0) {
     CatalogRow *group = catalog + (-1 - results[cat_pos]);
-    snprintf(buf, sizeof buf, "%s    /    %d records", group->menu,
-             group->items);
+    snprintf(buf, sizeof buf, "%s    /    %d record%s", group->menu,
+             group->items, group->items == 1 ? "" : "s");
     fit(x + 4, y + 2, w - 264, buf, mint, 15);
     fw_button(x + w - 253, y, 90,
-              *cat_query || cat_known_only          ? "First"
+              *cat_query                            ? "First"
               : catalog[-1 - results[cat_pos]].open ? "Close"
                                                     : "Open",
               1, 0);

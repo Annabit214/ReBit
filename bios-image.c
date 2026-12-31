@@ -201,11 +201,17 @@ static int valid(const Byte *p, unsigned n) {
   }
   return !depth;
 }
+#include "visibility.h"
 static void forms(const Byte *p, unsigned offset, unsigned section,
                   const Byte *s) {
   unsigned n = len24(p);
   packages++;
   get_stores(p, n);
+  Guard guards[32];
+  unsigned guard_count = 0, uncertain = 0, form_id = 0;
+  char guid[33] = "";
+  if (snapshot)
+    probe_refs(p, n);
   unsigned depth_now = 0, vendor_scope = 0;
   char loc[130], menu[130] = "", name[200], info[640];
   snprintf(loc, sizeof loc, "Section %X / forms %X", section, offset);
@@ -236,6 +242,26 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       depth_now++;
       if (op == 0x5f && !vendor_scope)
         vendor_scope = depth_now;
+    }
+    if (snapshot) {
+      while (guard_count && guards[guard_count - 1].depth > depth_now)
+        guard_count--;
+      if (op == 14 && len >= 18) {
+        for (int k = 0; k < 16; k++)
+          sprintf(guid + 2 * k, "%02X", q[k + 2]);
+        form_id = 0;
+      }
+      if (op == 1 && len >= 6)
+        form_id = u16(q + 2);
+      if (op == 0xa || op == 0x19 || op == 0x1e) {
+        if (guard_count >= 32 || !(q[1] & 128))
+          uncertain = 1;
+        else {
+          Guard *g = guards + guard_count++;
+          *g = (Guard){depth_now, op, 0, -1};
+          g->truth = guard_test(p + i, p + n, &g->ref);
+        }
+      }
     }
     if (snapshot && op == 3 && len >= 8) {
       label(u16(q + 2), name, sizeof name);
@@ -276,6 +302,14 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       snprintf(name, sizeof name, "String #%u", u16(q + 2));
     snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
              section, offset, pos);
+    if (snapshot && supported &&
+        (strcasestr(name, "xmp") || strcasestr(name, "expo") ||
+         strcasestr(name, "memory profile") || strcasestr(name, "fan") ||
+         strcasestr(name, "pwm") || strcasestr(name, "pump") ||
+         strcasestr(name, "d.o.c.p"))) {
+      probe_label(info + strlen(info), sizeof info - strlen(info), guards,
+                  guard_count, uncertain || vendor_scope, q, form_id, guid);
+    }
     char help[240] = {0};
     if (u16(q + 4))
       label(u16(q + 4), help, sizeof help);
@@ -421,6 +455,9 @@ static void image(const Byte *b, unsigned n) {
 #define word u16
 #define pkglen len24
 #include "form-match.h"
+#define grub_memmove memmove
+#include "discovered.h"
+#undef grub_memmove
 #undef pkglen
 #undef word
 #undef grub_memcmp
@@ -447,6 +484,7 @@ static int preboot(const Byte *b, unsigned n) {
   }
   if (pos != n)
     return 0;
+  discover(b + start, snapshot->hii);
   init_names();
   globals();
   unsigned lists = 0, xmp_pages = 0, fan_pages = 0;

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Little-endian RAM handoff between x86-64 GRUB and the initramfs.
-// Only these variables are requested. Never enumerate or save arbitrary data.
+// Fixed variables plus bounded config stores discovered in live forms.
 #ifndef REBIT_PREBOOT_H
 #define REBIT_PREBOOT_H
 #include <stdint.h>
-#define RB_MAGIC 0x31484252u
+#define RB_MAGIC 0x32484252u
 #define RB_MAX_HII (16u * 1024 * 1024)
 #define RB_MAX_STORE 65535u
 #define RB_GUID                                                                \
@@ -18,7 +18,7 @@ struct rb_key {
   const char *name;
   struct rb_guid guid;
 };
-static const struct rb_key rb_keys[] = {
+static struct rb_key rb_keys[] = {
     {"Setup",
      {0xec87d643,
       0xeba4,
@@ -54,6 +54,14 @@ static const struct rb_key rb_keys[] = {
       0xea81,
       0x4de2,
       {0x8f, 0x9b, 0xca, 0xbd, 0xa9, 0xcf, 0x5c, 0x14}}},
+    {0},
+    {0},
+    {0},
+    {0},
+    {0},
+    {0},
+    {0},
+    {0},
     {"SecureBoot", {RB_GUID}},
     {"SetupMode", {RB_GUID}},
     {"BootCurrent", {RB_GUID}},
@@ -65,7 +73,8 @@ static const struct rb_key rb_keys[] = {
     {"VendorKeys", {RB_GUID}},
     {"BootNext", {RB_GUID}}};
 #define RB_KEYS (sizeof rb_keys / sizeof rb_keys[0])
-#define RB_STORES 7
+#define RB_STORES 15
+#define RB_FIXED 7
 struct rb_header {
   uint32_t magic, status, hii, routed, length[RB_KEYS];
 };
