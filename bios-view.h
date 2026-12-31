@@ -65,8 +65,7 @@ static void fw_overview(void) {
     fit(x + 148, top + (rh - 26) / 2, w - 162, values[i], ink, fw_font());
   }
   y = wy + wh - 89;
-  snprintf(buf, sizeof buf, "Secure Boot  %s    /    %s", secure_fw,
-           tpm_fw);
+  snprintf(buf, sizeof buf, "Secure Boot  %s    /    %s", secure_fw, tpm_fw);
   fit(x + 4, y + 4, w - 236, buf, ink, 15);
   fw_button(wx + ww - 238, y, 220, "Motherboard setup", 1, 0);
 }
@@ -162,9 +161,11 @@ static void fw_native(void) {
       16);
   fit(x + 18, y + 89, w - 36,
       "These can include memory profiles, CPU tuning and fan curves.", dim, 16);
+  int msi = strcasestr(maker, "micro-star") || strcasestr(board, "MS-7C51");
   int gigabyte = strcasestr(maker, "gigabyte") != NULL;
   fit(x + 18, y + 129, w - 36,
-      gigabyte
+      msi ? "MSI    /    Delete for setup. F11 for the UEFI USB entry."
+      : gigabyte
           ? "Manual entry    /    Press Delete during startup."
           : "Manual entry    /    Use your board's setup key during startup.",
       mint, 16);
@@ -188,15 +189,17 @@ static void fw_native(void) {
       ink, 16);
 }
 static void bios_draw(void) {
-  const char *tabs[] = {"Overview", "Monitor", "Boot", "Advanced", "Setup"};
-  int w = (ww - 32) / 5;
-  for (int i = 0; i < 5; i++) {
+  const char *tabs[] = {"Overview", "Monitor",   "Boot", "Advanced",
+                        "Image",    "Truncated", "Setup"};
+  int w = (ww - 32) / TAB_COUNT;
+  for (int i = 0; i < TAB_COUNT; i++) {
     int x = wx + 16 + w * i, y = wy + 52;
     roundbox(x, y, w - 4, 39, 6,
              i == btab                 ? 0x21485c
              : inside(x, y, w - 4, 39) ? 0x24384f
                                        : panel);
-    text(x + w / 2 - 2, y + 7, tabs[i], fw_font(), i == btab ? mint : ink, 1);
+    text(x + w / 2 - 2, y + 7, tabs[i], w < 104 ? 13 : fw_font(),
+         i == btab ? mint : ink, 1);
     if (i == btab)
       box(x + 12, y + 36, w - 28, 3, mint);
   }
@@ -204,6 +207,8 @@ static void bios_draw(void) {
     fw_overview();
   else if (btab == BOOT_LIST)
     fw_boot();
+  else if (browsing())
+    cat_draw();
   else if (btab == SETUP)
     fw_native();
   else
@@ -213,6 +218,12 @@ static void bios_draw(void) {
     status = bstatus;
   else if (bios_changed() && btab != BOOT_LIST)
     status = "Boot order staged. Apply or reset in Boot before other changes.";
+  else if (browsing())
+    status =
+        btab == IMAGE_TAB
+            ? "Partial definitions only, not current values. Type to find. Esc "
+              "clears."
+            : "Read only. Other records and variable metadata. Esc clears.";
   else if (btab == OVERVIEW || btab == MONITOR)
     status = "Left / Right   Switch tabs      Up / Down   Select or scroll";
   else if (btab == ADVANCED && option_count && !fw_pending)

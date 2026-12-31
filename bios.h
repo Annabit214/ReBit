@@ -19,6 +19,7 @@ enum {
   B_OPTION,
   B_PREV,
   B_FORWARD,
+  B_DETAIL,
   B_TAB = 11030,
   B_ROW = 11100
 };
@@ -41,7 +42,16 @@ static void bios_field(char *name, char *out, size_t len) {
     fclose(f);
   out[strcspn(out, "\r\n")] = 0;
 }
-enum { OVERVIEW, MONITOR, BOOT_LIST, ADVANCED, SETUP };
+enum {
+  OVERVIEW,
+  MONITOR,
+  BOOT_LIST,
+  ADVANCED,
+  IMAGE_TAB,
+  TRUNCATED,
+  SETUP,
+  TAB_COUNT
+};
 static int btab, setup_state, timeout_now, timeout_edit, fw_pick, fw_index,
     fw_top, mon_top;
 static char maker[96], cpu_fw[160], memory_fw[80], tpm_fw[40], secure_fw[40],
@@ -141,6 +151,11 @@ static int bios_read(BootInfo *info) {
   }
   return 1;
 }
+static int fw_font(void);
+static int row_height(void);
+static void fw_row(int, int, const char *, const char *, int);
+static void fw_button(int, int, int, const char *, int, int);
+#include "bios-catalog.h"
 static void bios_load(void) {
   bsel = btop = bconfirm = 0;
   bios_field("bios_vendor", vendor, sizeof vendor);
@@ -148,6 +163,7 @@ static void bios_load(void) {
   bios_field("board_name", board, sizeof board);
   bios_field("bios_date", date_bios, sizeof date_bios);
   system_info();
+  cat_load();
   if (!bios_read(&firmware)) {
     memset(&firmware, 0, sizeof firmware);
     strcpy(bstatus,
@@ -164,6 +180,8 @@ static int row_height(void) { return large_fw ? 38 : 33; }
 static int bios_rows(void) { return (wh - 240) / row_height(); }
 static int fw_rows(void) { return (wh - 222) / row_height(); }
 static void fw_scroll(int delta) {
+  if (browsing())
+    cat_move(delta);
   if (btab == ADVANCED) {
     fw_index = clamp(fw_index + delta, 0, option_count ? option_count - 1 : 0);
     fw_top = clamp(fw_top, fw_index - fw_rows() + 1, fw_index);
@@ -270,11 +288,21 @@ static void bios_action(int id) {
       bios_commit();
     return;
   }
-  if (id >= B_TAB && id < B_TAB + 5) {
+  if (id >= B_TAB && id < B_TAB + TAB_COUNT) {
     btab = id - B_TAB;
+    if (browsing()) {
+      cat_query[0] = 0;
+      cat_filter();
+    }
+    return;
+  }
+  if (id == B_DETAIL && browsing()) {
+    cat_detail = !cat_detail;
     return;
   }
   if (id >= B_ROW) {
+    if (browsing())
+      cat_move(id - B_ROW - cat_pos);
     if (btab == BOOT_LIST)
       bios_select(id - B_ROW);
     if (btab == ADVANCED)
@@ -287,6 +315,8 @@ static void bios_action(int id) {
     return;
   }
   if (id == B_PREV || id == B_FORWARD) {
+    if (browsing())
+      cat_move((id == B_PREV ? -1 : 1) * (cat_detail ? 1 : cat_rows()));
     if (btab == MONITOR)
       fw_scroll((id == B_PREV ? -1 : 1) * fw_rows());
     if (btab == ADVANCED && fw_index < option_count &&
@@ -341,9 +371,19 @@ static int bios_hit(void) {
     return -1;
   }
   if (y >= 52 && y < 93 && x >= 16 && x < ww - 16)
-    return B_TAB + (x - 16) * 5 / (ww - 32);
+    return B_TAB + clamp((x - 16) / ((ww - 32) / TAB_COUNT), 0, TAB_COUNT - 1);
   if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
+  if (browsing()) {
+    if (!cat_detail && y >= 139 && y < 139 + cat_rows() * row_height() &&
+        cat_top + (y - 139) / row_height() < cat_hits)
+      return B_ROW + cat_top + (y - 139) / row_height();
+    if (y >= wh - 87 && y < wh - 56 && x >= ww - 174)
+      return x >= ww - 95 ? B_FORWARD : B_PREV;
+    if (y >= wh - 87 && y < wh - 56 && x >= ww - 269 && cat_hits)
+      return B_DETAIL;
+    return -1;
+  }
   if (btab == OVERVIEW && y >= wh - 90 && y < wh - 55 && x >= ww - 238)
     return B_TAB + SETUP;
   if (btab == SETUP && y >= wh - 95 && y < wh - 55 && x >= 20 && x < 310)
@@ -383,10 +423,37 @@ static void bios_key(char *buf, int n) {
       bios_key(buf + 3, n - 3);
       return;
     }
+    if (browsing() && n == 1 && (*buf == 13 || (*buf == 27 && cat_detail))) {
+      bios_action(B_DETAIL);
+      return;
+    }
+    if (browsing() && *buf != 9) {
+      if (matches(buf, n, "\033[5~") || matches(buf, n, "\033[6~")) {
+        cat_move((buf[2] == '5' ? -1 : 1) * cat_rows());
+        return;
+      }
+      if (*buf != 27 || n == 1) {
+        for (int i = 0; i < n; i++) {
+          size_t size = strlen(cat_query);
+          if (buf[i] == 27)
+            cat_query[0] = 0;
+          else if (buf[i] == 127 || buf[i] == 8) {
+            if (size)
+              cat_query[size - 1] = 0;
+          } else if (buf[i] >= 32 && buf[i] < 127 &&
+                     size + 1 < sizeof cat_query) {
+            cat_query[size] = buf[i];
+            cat_query[size + 1] = 0;
+          }
+        }
+        cat_filter();
+        return;
+      }
+    }
     if (matches(buf, n, "\033[D"))
-      bios_action(B_TAB + (btab + 4) % 5);
+      bios_action(B_TAB + (btab + TAB_COUNT - 1) % TAB_COUNT);
     if (matches(buf, n, "\033[C") || *buf == 9)
-      bios_action(B_TAB + (btab + 1) % 5);
+      bios_action(B_TAB + (btab + 1) % TAB_COUNT);
     int delta = matches(buf, n, "\033[A")   ? -1
                 : matches(buf, n, "\033[B") ? 1
                                             : 0;

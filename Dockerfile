@@ -7,3 +7,5 @@ RUN apk add --no-cache util-linux-dev
 RUN apk add --no-cache parted-dev parted util-linux e2fsprogs e2fsprogs-extra dosfstools exfatprogs ncurses-terminfo-base
 RUN apk add --no-cache ntfs-3g-progs
 RUN apk add --no-cache efibootmgr
+
+RUN apk add --no-cache xz-dev flashrom-dev

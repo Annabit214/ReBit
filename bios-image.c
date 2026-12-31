@@ -1,0 +1,323 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Offline, read-only HII package discovery. Never execute firmware or IFR.
+#define _GNU_SOURCE
+#include <fcntl.h>
+#include <lzma.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+typedef unsigned char Byte;
+#define MB (1024u * 1024)
+static unsigned u16(const Byte *p) { return p[0] + 256u * p[1]; }
+static unsigned len24(const Byte *p) { return u16(p) + 65536u * p[2]; }
+static unsigned u32(const Byte *p) { return len24(p) + ((unsigned)p[3] << 24); }
+static int raw;
+static unsigned packages, questions, gaps, volumes, expanded, records;
+static size_t work = 256 * MB;
+static void spend(size_t n) {
+  if (n > work) {
+    fprintf(stderr, "Image parsing budget exceeded.\n");
+    exit(2);
+  }
+  work -= n;
+}
+static void row(char group, const char *name, const char *detail,
+                const char *info) {
+  if (++records > 32768) {
+    fprintf(stderr, "Too many records.\n");
+    exit(2);
+  }
+  if (!raw)
+    printf("%c\t%s\t%s\t%s\n", group, name, detail, info);
+  if (group == 'T')
+    gaps++;
+  else
+    questions++;
+}
+static const Byte *strings[65536];
+// Index common UCS-2 blocks. Stop on unknown encodings to avoid shifting IDs.
+static int index_strings(const Byte *s) {
+  memset(strings, 0, sizeof strings);
+  unsigned n = len24(s), i = u32(s + 8), id = 1;
+  spend(n + sizeof strings);
+  while (i < n && id < 65536) {
+    unsigned t = s[i++], count = 1;
+    if (!t)
+      return 1;
+    if (t == 0x21 && n - i >= 2) {
+      id += u16(s + i);
+      i += 2;
+      continue;
+    }
+    if (t == 0x22 && i < n) {
+      id += s[i++];
+      continue;
+    }
+    if (t == 0x20 && n - i >= 2) {
+      unsigned ref = u16(s + i);
+      if (ref >= id)
+        return 0;
+      strings[id++] = strings[ref];
+      i += 2;
+      continue;
+    }
+    if (t < 0x14 || t > 0x17)
+      return 0;
+    if (t & 1) {
+      if (i >= n)
+        return 0;
+      i++;
+    }
+    if (t & 2) {
+      if (n - i < 2)
+        return 0;
+      count = u16(s + i);
+      i += 2;
+    }
+    while (count--) {
+      if (id >= 65536)
+        return 0;
+      unsigned start = i;
+      while (i + 1 < n && u16(s + i))
+        i += 2;
+      if (i + 1 >= n)
+        return 0;
+      strings[id++] = s + start;
+      i += 2;
+    }
+  }
+  return 0;
+}
+static void label(unsigned id, char *out, size_t cap) {
+  const Byte *p = strings[id];
+  size_t i = 0;
+  for (; p && u16(p) && i + 4 < cap; p += 2) {
+    unsigned c = u16(p);
+    if (c < 32 || c == 127)
+      c = ' ';
+    if (c >= 0xd800 && c <= 0xdfff)
+      c = '?';
+    if (c < 128)
+      out[i++] = c;
+    else {
+      if (c >= 2048) {
+        out[i++] = 224 | (c >> 12);
+        out[i++] = 128 | ((c >> 6) & 63);
+      } else
+        out[i++] = 192 | (c >> 6);
+      out[i++] = 128 | (c & 63);
+    }
+  }
+  while (i && out[i - 1] == ' ')
+    i--;
+  out[i] = 0;
+}
+static int valid(const Byte *p, unsigned n) {
+  unsigned depth = 0;
+  spend(n);
+  for (unsigned i = 4; i < n;) {
+    if (n - i < 2)
+      return 0;
+    unsigned len = p[i + 1] & 127;
+    if (len < 2 || len > n - i)
+      return 0;
+    if (p[i] == 0x29) {
+      if (!depth)
+        return 0;
+      depth--;
+    }
+    if (p[i + 1] & 128)
+      depth++;
+    i += len;
+  }
+  return !depth;
+}
+static void forms(const Byte *p, unsigned offset, unsigned section,
+                  const Byte *s) {
+  unsigned n = len24(p);
+  packages++;
+  char loc[130], menu[130] = "", name[200], info[640];
+  snprintf(loc, sizeof loc, "Section %X / forms %X", section, offset);
+  if (!s || !index_strings(s)) {
+    if (!s) {
+      spend(sizeof strings);
+      memset(strings, 0, sizeof strings);
+    }
+    row('T', s ? "Partial string table" : "Missing English strings", loc,
+        "Unresolved names use their string IDs");
+  }
+  for (unsigned i = 4; i < n;) {
+    const Byte *q = p + i;
+    unsigned op = *q, len = q[1] & 127, pos = i;
+    i += len;
+    if (raw) {
+      printf("%08X/%08X+%06X  %02X  ", section, offset, pos, op);
+      for (unsigned k = 0; k < len; k++)
+        printf("%02X", q[k]);
+      putchar('\n');
+    }
+    if (op == 1 && len >= 6) {
+      label(u16(q + 4), menu, sizeof menu);
+      continue;
+    }
+    const char *type = op == 5      ? "Choice"
+                       : op == 6    ? "Checkbox"
+                       : op == 7    ? "Number"
+                       : op == 8    ? "Password"
+                       : op == 12   ? "Action"
+                       : op == 0x1a ? "Date"
+                       : op == 0x1b ? "Time"
+                       : op == 0x1c ? "Text"
+                       : op == 0x23 ? "Ordered list"
+                                    : NULL;
+    if (!type || len < 13) {
+      if (op == 0x5f || op >= 0x65 || type) {
+        snprintf(name, sizeof name, "IFR opcode 0x%02X", op);
+        snprintf(info, sizeof info, "+%X   ", pos);
+        for (unsigned k = 0; k < len; k++)
+          sprintf(info + strlen(info), "%02X", q[k]);
+        row('T', name, loc, info);
+      }
+      continue;
+    }
+    label(u16(q + 2), name, sizeof name);
+    int supported = *name && (op == 5 || op == 6 || op == 7);
+    if (!*name)
+      snprintf(name, sizeof name, "String #%u", u16(q + 2));
+    snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
+             section, offset, pos);
+    if (op == 5 && (q[1] & 128)) {
+      unsigned depth = 1;
+      for (unsigned j = i; j < n && depth;) {
+        unsigned l = p[j + 1] & 127;
+        spend(l);
+        if (p[j] == 9 && l >= 6) {
+          char choice[110];
+          label(u16(p + j + 2), choice, sizeof choice);
+          if (*choice)
+            snprintf(info + strlen(info), sizeof info - strlen(info), "  |  %s",
+                     choice);
+        }
+        if (p[j] == 0x29)
+          depth--;
+        if (p[j + 1] & 128)
+          depth++;
+        j += l;
+      }
+    }
+    row(supported ? 'I' : 'T', name, *menu ? menu : type, info);
+  }
+}
+static void scan(const Byte *b, unsigned n, unsigned section) {
+  // Adjacent packages may be ordered strings/forms or forms/strings.
+  for (unsigned i = 0; i + 28 <= n; i++) {
+    if (b[i + 3] != 2 || b[i + 4] != 14 || !(b[i + 5] & 128) ||
+        (b[i + 5] & 127) < 23)
+      continue;
+    unsigned l = len24(b + i);
+    if (l < 28 || l > n - i)
+      continue;
+    if (b[i + l - 2] != 0x29 || b[i + l - 1] != 2)
+      continue;
+    if (!valid(b + i, l)) {
+      row('T', "Malformed forms candidate", "Skipped",
+          "Invalid length or scope");
+      continue;
+    }
+    const Byte *best = NULL;
+    unsigned gap = 16385;
+    unsigned start = i > 4 * MB ? i - 4 * MB : 0,
+             end = i + l + 4096 < n ? i + l + 4096 : n;
+    spend(end - start);
+    for (unsigned j = start; j < end && j + 52 <= n; j++) {
+      if (b[j + 3] != 4 || memcmp(b + j + 46, "en-", 3))
+        continue;
+      unsigned size = len24(b + j), hdr = u32(b + j + 4);
+      if (size > n - j || hdr < 52 || hdr >= size || u32(b + j + 8) != hdr ||
+          !memchr(b + j + 46, 0, hdr - 46))
+        continue;
+      unsigned d = j >= i + l      ? j - i - l
+                   : j + size <= i ? i - j - size
+                                   : 16385;
+      if (d < gap) {
+        best = b + j;
+        gap = d;
+      }
+    }
+    forms(b + i, i, section, best);
+    i += l - 1;
+  }
+}
+static void image(const Byte *b, unsigned n) {
+  static const Byte guid[] = {0x98, 0x58, 0x4e, 0xee, 0x14, 0x39, 0x59, 0x42,
+                              0x9d, 0x6e, 0xdc, 0x7b, 0xd7, 0x94, 0x03, 0xcf};
+  scan(b, n, 0);
+  for (unsigned i = 0; i + 37 <= n; i++) {
+    if (b[i + 3] != 2 || memcmp(b + i + 4, guid, 16))
+      continue;
+    unsigned len = len24(b + i), skip = u16(b + i + 20);
+    if (skip < 24 || len > n - i || skip > len || len - skip < 13) {
+      row('T', "Invalid LZMA section", "Skipped", "Bad section bounds");
+      continue;
+    }
+    const Byte *src = b + i + skip;
+    unsigned out = u32(src + 5);
+    if (!out || out > 48 * MB || u32(src + 9) || expanded + out > 96 * MB) {
+      row('T', "LZMA size limit", "Skipped",
+          "Unrecognized or oversized volume");
+      continue;
+    }
+    expanded += out;
+    Byte *d = malloc(out);
+    lzma_stream z = LZMA_STREAM_INIT;
+    int ok = d && lzma_alone_decoder(&z, 32 * MB) == LZMA_OK;
+    if (ok) {
+      z.next_in = src;
+      z.avail_in = len - skip;
+      z.next_out = d;
+      z.avail_out = out;
+      ok = lzma_code(&z, LZMA_FINISH) == LZMA_STREAM_END && z.total_out == out;
+    }
+    if (ok) {
+      volumes++;
+      scan(d, out, i);
+    } else
+      row('T', "Unreadable LZMA section", "Skipped", "Could not decode volume");
+    free(d);
+    lzma_end(&z);
+    i += len - 1;
+  }
+}
+int main(int argc, char **argv) {
+  if (argc == 3 && !strcmp(argv[1], "--raw")) {
+    raw = 1;
+    argv++;
+    argc--;
+  }
+  if (argc != 2)
+    return 2;
+  int fd = open(argv[1], O_RDONLY | O_NONBLOCK | O_NOFOLLOW);
+  struct stat st;
+  if (fd < 0 || fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      st.st_size > 64 * MB) {
+    fprintf(stderr,
+            "Expected an extracted BIOS image (regular file, up to 64 MiB).\n");
+    return 2;
+  }
+  unsigned n = st.st_size;
+  Byte *b = malloc(n);
+  FILE *f = fdopen(fd, "rb");
+  if (!b || !f || fread(b, 1, n, f) != n)
+    return 2;
+  fclose(f);
+  image(b, n);
+  free(b);
+  fprintf(stderr,
+          "%u bytes scanned, %u LZMA sections decoded, %u form packages, %u "
+          "recognized questions, %u other records. Partial definitions only.\n",
+          n, volumes, packages, questions, gaps);
+  return !packages || fflush(stdout) || ferror(stdout);
+}

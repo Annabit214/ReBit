@@ -25,7 +25,7 @@ INIT
 # Preserve dependency order, then discard each module's archive after loading.
 for mod in xhci_pci ehci_pci uhci_hcd ohci_pci usbhid hid_generic psmouse mousedev loop isofs \
     sd_mod usb_storage uas ahci nvme virtio_pci virtio_blk ext4 vfat nls_cp437 \
-    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs efivarfs k10temp coretemp gigabyte_wmi tpm_crb tpm_tis \
+    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs efivarfs k10temp coretemp nct6775 gigabyte_wmi tpm_crb tpm_tis \
     dell_wmi_sysman think_lmi; do
     modprobe -S "$k" --show-depends "$mod" >> /tmp/deps
 done
@@ -63,13 +63,14 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 0.9   /   Command guide
+ReBit 1.0   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
   diskpart              ReBit interactive disk shell (help for subset)
   chkdsk /dev/PART      Offline filesystem check. Use /f for limited repair
   rebit-bios            Firmware details and UEFI boot entries
+  rebit-bios inspect    Read BIOS image or request a chip read
   bcdboot bootrec sfc dism   Export commands for Windows Recovery
   mkntfs ntfsresize ntfslabel ntfsclone ntfscp   NTFS tools
   lsblk -f              Filesystems, labels and UUIDs
@@ -90,6 +91,19 @@ libraries "$r/bin/rebit-disk"
 ln -s rebit-disk "$r/bin/diskpart"
 ln -s rebit-disk "$r/bin/chkdsk"
 gcc -Os -Wall -Wextra -s firmware-cli.c -o "$r/bin/rebit-firmware"
+gcc -Os -Wall -Wextra -s bios-image.c -llzma -o "$r/bin/rebit-image"
+gcc -Os -Wall -Wextra -s chip-read.c -lflashrom -o "$r/bin/rebit-chip"
+libraries "$r/bin/rebit-image"
+libraries "$r/bin/rebit-chip"
+cp rebit-inspect "$r/bin/"
+chmod +x "$r/bin/rebit-inspect"
+# Optional local reference. Do not bundle the vendor ROM itself.
+if [ -f /out/E7C51AMS.130 ]; then
+    hash=ffefcd3255e04aeedee9c120779f4c09078a3bbeef4f840915d403fdd1558639
+    echo "$hash  /out/E7C51AMS.130" | sha256sum -c -
+    printf 'MSI 7C51 v1.30 reference\n%s\n' "$hash" > "$r/etc/msi-index"
+    "$r/bin/rebit-image" /out/E7C51AMS.130 >> "$r/etc/msi-index"
+fi
 cp rebit-bios "$r/bin/"
 chmod +x "$r/bin/rebit-bios"
 for tool in diskpart chkdsk; do

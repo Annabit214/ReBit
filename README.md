@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 0.9 update notes](UPDATE-0.9.md)
+[ReBit 1.0 update notes](UPDATE-1.0.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -29,6 +29,8 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Primary GPT and simple MBR layouts only. No extended MBR editing or overlapping moves. See [GParted source notes](UPSTREAM.md).
 
 ## BIOS and UEFI
+
+- **Image** searches offline setup definitions. **Truncated** lists other records and live metadata. Both views are read-only. See [inspection commands, chip-read precautions and optional MSI reference](FIRMWARE.md#read-only-image-inspection).
 
 - **Overview** shows the board, firmware version and date, processor, usable memory, boot mode, Secure Boot and TPM detection. Firmware-provided values may be missing. Use the cog for large or standard text. Left and Right switch tabs.
 - **Monitor** reads available temperatures and fan speeds every three seconds while focused. Use the mouse wheel or Up and Down to scroll. Numbered channels retain their sensor numbers when the board gives no location.
