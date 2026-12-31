@@ -1,0 +1,12 @@
+#!/bin/sh
+for field in bios_vendor bios_version bios_date board_name; do
+    printf '%s  ' "$field"
+    cat "/sys/class/dmi/id/$field" 2>/dev/null || echo unknown
+done
+if [ ! -d /sys/firmware/efi/efivars ]; then
+    echo 'Legacy boot. Start in UEFI mode for boot variables.'
+    exit 1
+fi
+echo 'efibootmgr -n ID sets next boot. -N clears it. -o ID,ID,... sets order.'
+echo 'These root commands write firmware immediately. Use BIOS for review.'
+exec efibootmgr

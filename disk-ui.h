@@ -35,15 +35,10 @@ enum {
 };
 static int disk_binary;
 static Layout layout;
-static int toolbar_op(int i) {
-  if (i == 0 && !strcmp(layout.table, "none"))
-    return DM_INIT;
-  return i < 4 ? i : i + 1;
-}
 static char devices[128][80], disk_status[256], choice[80], verify[80];
 static int ndev, current, sel, first, armed, dialog, operation, format_index;
 static const char *formats[] = {"ext4", "fat32", "exfat", "ntfs"};
-static int disk_rows(void) { return (wh - 243) / 29; }
+static int disk_rows(void) { return (wh - 215) / 29; }
 static void disk_select(int i) {
   if (!layout.count)
     return;
@@ -156,10 +151,8 @@ static int disk_hit(void) {
   if (y >= 171 && (y - 171) / 29 < disk_rows() &&
       first + (y - 171) / 29 < layout.count)
     return D_ROW + first + (y - 171) / 29;
-  if (y >= wh - 67 && y < wh - 38 && x >= 14 && x < ww - 14) {
-    int i = (x - 14) / ((ww - 28) / 7);
-    return i >= 6 ? D_QUEUE : D_OP + toolbar_op(i);
-  }
+  if (y >= wh - 38 && y < wh - 7 && x >= ww - 127)
+    return D_QUEUE;
   return -1;
 }
 static void disks(void) {
@@ -225,25 +218,76 @@ static void disks(void) {
       fit(right - 126, y + 2, 107, show_start ? size : s->flags, dim, 12);
     }
   }
-  int w = (ww - 28) / 7;
-  for (int i = 0; i < 6; i++) {
-    int op = toolbar_op(i);
-    d_button(x + i * w, wy + wh - 67, w - 4, dm_verbs[op],
-             i == 3 ? 0xff9c94 : ink, armed && dm_allowed(&layout, sel, op));
-  }
-  snprintf(buf, sizeof buf, "Queue %d", queued);
-  d_button(x + 6 * w, wy + wh - 67, w - 3, buf, mint, queued);
+  snprintf(buf, sizeof buf, "Queue (%d)", queued);
+  d_button(right - 127, wy + wh - 38, 112, buf, mint, queued);
   Slice *s = &layout.parts[sel];
-  snprintf(buf, sizeof buf, "%d/%d   %s   /   Start %llu B   /   Label: %s",
+  snprintf(buf, sizeof buf,
+           "Right-click for actions    %d/%d   %s   /   Start %llu B   /   "
+           "Label: %s",
            sel + 1, layout.count, s->path, s->start,
            *s->label ? s->label : "-");
-  fit(x, wy + wh - 32, ww - 28,
+  fit(x, wy + wh - 35, ww - 150,
       *disk_status   ? disk_status
       : *layout.lock ? layout.lock
                      : buf,
       *disk_status || *layout.lock ? 0xffce86 : dim, 13);
 }
+#include "resize-ui.h"
+static int dmx, dmy;
+static int context_ops[] = {DM_CREATE, DM_RESIZE, DM_RENAME, DM_FORMAT,
+                            DM_CHECK,  DM_REPAIR, DM_DELETE};
+static void disk_context(void) {
+  int id = disk_hit();
+  if (id < D_ROW || id >= D_ROW + layout.count)
+    return;
+  disk_select(id - D_ROW);
+  context_ops[0] = !strcmp(layout.table, "none") ? DM_INIT : DM_CREATE;
+  dmx = clamp(mx, 5, width - 223);
+  dmy = clamp(my, 5, height - 332);
+  dialog = 3;
+}
+static int disk_context_hit(void) {
+  if (!inside(dmx + 6, dmy + 35, 205, 9 * 30))
+    return D_CANCEL;
+  int i = (my - dmy - 35) / 30;
+  if (i == 7)
+    return D_WRITE;
+  if (i == 8)
+    return D_QUEUE;
+  int op = context_ops[i];
+  return dm_allowed(&layout, sel, op) ? D_OP + op : D_CANCEL;
+}
+static void disk_context_draw(void) {
+  roundbox(dmx - 1, dmy - 1, 219, 315, 10, dim);
+  roundbox(dmx, dmy, 217, 313, 10, panel);
+  fit(dmx + 14, dmy + 6, 190, layout.parts[sel].path, dim, 13);
+  for (int i = 0; i < 9; i++) {
+    int op = i < 7 ? context_ops[i] : -1;
+    int top = dmy + 35 + i * 30;
+    int enabled = i == 7   ? !*layout.lock
+                  : i == 8 ? queued
+                           : dm_allowed(&layout, sel, op);
+    const char *title = i == 7   ? (armed ? "Disable writes" : "Enable writes")
+                        : i == 8 ? "Review queue"
+                        : op == DM_RESIZE ? "Resize / Move"
+                        : op == DM_CHECK  ? "Check filesystem"
+                        : op == DM_REPAIR ? "Repair filesystem"
+                                          : dm_verbs[op];
+    if (enabled && inside(dmx + 6, top, 205, 30))
+      roundbox(dmx + 6, top, 205, 29, 5, 0x32526e);
+    text(dmx + 17, top + 3, title, 14,
+         !enabled                             ? 0x77879c
+         : op == DM_DELETE || op == DM_REPAIR ? 0xffad9c
+         : i >= 7                             ? mint
+                                              : ink,
+         0);
+  }
+}
 static int disk_dialog_hit(void) {
+  if (dialog == 3)
+    return disk_context_hit();
+  if (dialog == 4)
+    return rz_hit();
   int x = width / 2 - 222, y = height / 2 - 128;
   if (dialog == 2 && inside(x + 16, y + 205, 68, 29))
     return D_UNDO;
@@ -260,6 +304,14 @@ static int disk_dialog_hit(void) {
   return -1;
 }
 static void disk_dialog(void) {
+  if (dialog == 3) {
+    disk_context_draw();
+    return;
+  }
+  if (dialog == 4) {
+    rz_draw();
+    return;
+  }
   int x = width / 2 - 222, y = height / 2 - 128;
   char buf[384], size[32];
   Slice *s = &layout.parts[sel];
@@ -275,7 +327,9 @@ static void disk_dialog(void) {
              disk_binary ? "MiB" : "MB");
     fit(x + 22, y + 43, 400, buf, dim, 14);
     const char *hint =
-        operation == DM_RENAME ? "GPT name (up to 36 characters)"
+        operation == DM_REPAIR
+            ? "Modify filesystem metadata? NTFS repair is limited."
+        : operation == DM_RENAME ? "GPT name (up to 36 characters)"
         : operation == DM_MOVE
             ? (disk_binary ? "New absolute start in MiB (separate free area)"
                            : "New absolute start in MB (separate free area)")
@@ -291,9 +345,10 @@ static void disk_dialog(void) {
       for (int i = 0; i < 4; i++)
         d_button(x + 23 + 100 * i, y + 105, 95, formats[i],
                  i == format_index ? mint : dim, 1);
-    } else if (operation != DM_DELETE && operation != DM_INIT) {
+    } else if (operation != DM_DELETE && operation != DM_INIT &&
+               operation != DM_REPAIR) {
       roundbox(x + 22, y + 104, 398, 31, 5, bg);
-      fit(x + 30, y + 108, 380, *choice ? choice : "_", mint, 15);
+      input_text(x + 30, y + 108, 380, choice);
     }
     if (operation == DM_MOVE)
       text(x + 22, y + 142, "Moving a system partition can break boot.", 13,
@@ -307,7 +362,7 @@ static void disk_dialog(void) {
     snprintf(buf, sizeof buf, "Type %.74s to apply", layout.node + 5);
     fit(x + 20, y + 141, 204, buf, dim, 14);
     roundbox(x + 226, y + 138, 195, 31, 5, bg);
-    fit(x + 234, y + 141, 180, *verify ? verify : "_", mint, 15);
+    input_text(x + 234, y + 141, 180, verify);
     d_button(x + 16, y + 205, 68, "Undo", ink, 1);
     d_button(x + 89, y + 205, 68, "Clear", ink, 1);
     if (!*dm_error)
@@ -323,6 +378,13 @@ static void disk_dialog(void) {
            dialog == 1 || (armed && !strcmp(verify, layout.node + 5)));
 }
 static void disk_action(int id) {
+  if (dialog == 4) {
+    rz_action(id);
+    return;
+  }
+  if (dialog == 3)
+    dialog = 0;
+
   if (id == D_CANCEL) {
     dialog = 0;
     return;
@@ -416,6 +478,16 @@ static void disk_action(int id) {
     operation = id - D_OP;
     if (*layout.lock)
       return;
+    if (operation == DM_CHECK) {
+      strcpy(disk_status, "Checking filesystem. Please wait.");
+      draw();
+      present(1);
+      int ok = dm_apply(&layout, sel, DM_CHECK, "", 0);
+      strcpy(disk_status,
+             ok ? "Check passed. NTFS check limited. See /run/rebit-resize.log"
+                : dm_error);
+      return;
+    }
     if (!armed) {
       strcpy(disk_status, "Click Writes off to enable one batch.");
       return;
@@ -426,6 +498,10 @@ static void disk_action(int id) {
       return;
     }
     *verify = *choice = *dm_error = 0;
+    if (operation == DM_RESIZE) {
+      rz_open();
+      return;
+    }
     format_index = 0;
     if (operation == DM_FORMAT)
       strcpy(choice, formats[0]);
@@ -433,6 +509,22 @@ static void disk_action(int id) {
   }
 }
 static void disk_key(char *buf, int n) {
+  if (dialog == 4) {
+    rz_key(buf, n);
+    return;
+  }
+  if (dialog == 3) {
+    dialog = 0;
+    return;
+  }
+  if (!dialog && n == 1 && *buf == 13 && layout.count) {
+    context_ops[0] = !strcmp(layout.table, "none") ? DM_INIT : DM_CREATE;
+    dmx = wx + 100;
+    dmy = clamp(wy + 75, 5, height - 332);
+    dialog = 3;
+    return;
+  }
+
   if (dialog) {
     if (*buf == 27) {
       dialog = 0;
@@ -450,7 +542,8 @@ static void disk_key(char *buf, int n) {
           disk_action(D_FS + (format_index + 1) % 4);
         continue;
       }
-      if (dialog == 1 && (operation == DM_DELETE || operation == DM_INIT))
+      if (dialog == 1 && (operation == DM_DELETE || operation == DM_INIT ||
+                          operation == DM_REPAIR))
         continue;
       size_t len = strlen(value);
       if (c == 127 || c == 8) {

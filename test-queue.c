@@ -33,6 +33,18 @@ int main(void) {
   assert(!enqueue(&l, 0, DM_DELETE, "", 0));
   assert(enqueue(&l, 2, DM_FORMAT, "ntfs", 0));
   queued = 0;
+  assert(enqueue(&l, 0, DM_RESIZE, "70", 1));
+  assert(enqueue(&l, 0, DM_MOVE, "520", 1));
+  assert(plan[1].original_len == 70 * M && plan[1].start == 520 * M);
+  queued = 0;
+  assert(enqueue(&l, 0, DM_MOVE, "200", 1));
+  assert(!enqueue(&l, 0, DM_RESIZE, "401", 1));
+  assert(enqueue(&l, 0, DM_RESIZE, "160", 1));
+  assert(plan[1].source == 200 * M && plan[1].len == 160 * M);
+  queued = 0;
+  assert(enqueue(&l, 0, DM_CHECK, "", 0));
+  assert(enqueue(&l, 2, DM_REPAIR, "", 0));
+  queued = 0;
   strcpy(l.parts[0].fs, "vfat");
   assert(!enqueue(&l, 0, DM_RESIZE, "75", 1));
   strcpy(l.lock, "protected");

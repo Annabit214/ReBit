@@ -621,6 +621,30 @@ static void fit(int x, int y, int w, const char *p, unsigned color, int size) {
   }
   face = mono;
 }
+// Keep the insertion point visible for long filenames and UTF-8 input.
+static void input_text(int x, int y, int w, const char *value) {
+  FT_Set_Pixel_Sizes(ui, 0, 15);
+  const char *p = value + strlen(value);
+  int used = 0;
+  while (p > value) {
+    const char *start = p - 1;
+    while (start > value && (*start & 192) == 128)
+      start--;
+    wchar_t c;
+    mbstate_t st = {0};
+    if (mbrtowc(&c, start, p - start, &st) > (size_t)(p - start))
+      c = '?';
+    int advance =
+        FT_Load_Char(ui, c, FT_LOAD_DEFAULT) ? 0 : ui->glyph->advance.x >> 6;
+    if (used + advance > w - 18)
+      break;
+    used += advance;
+    p = start;
+  }
+  fit(x, y, w, p, mint, 15);
+  box(x + used + 2, y + 3, 2, 18, mint);
+}
+
 static int binary_units;
 static void human(char *s, size_t len, unsigned long long bytesize) {
   const char *units[][6] = {{"B", "kB", "MB", "GB", "TB", "PB"},

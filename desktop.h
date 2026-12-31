@@ -26,8 +26,10 @@ static void settings_draw(void) {
   snprintf(title, sizeof title, "%s settings", names[drives]);
   text(x + 54, y + 14, title, 16, ink, 0);
   const char *option =
-      drives == TERM ? (wheel_lines == 3 ? "Wheel scroll   /   3 lines"
-                                         : "Wheel scroll   /   1 line")
+      drives == BIOS
+          ? (show_board ? "Show motherboard model" : "Show firmware date")
+      : drives == TERM ? (wheel_lines == 3 ? "Wheel scroll   /   3 lines"
+                                           : "Wheel scroll   /   1 line")
       : drives == EDITOR
           ? (line_numbers ? "Line numbers   /   On" : "Line numbers   /   Off")
       : (drives == DISK ? disk_binary : binary_units)
@@ -50,6 +52,8 @@ static void change_setting(int id) {
   if (id == SETTINGS_CLOSE)
     settings = 0;
   if (id == SET_ONE) {
+    if (drives == BIOS)
+      show_board = !show_board;
     if (drives == TERM)
       wheel_lines = 4 - wheel_lines;
     if (drives == EDITOR)
@@ -76,7 +80,7 @@ static int task_hit(void) {
   if (inside(width - 104, height - 50, 48, 48))
     return RESTART;
   int x = 66;
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < 5; i++)
     if (windows[apps[i]].opened) {
       if (inside(x, height - 50, 48, 48))
         return TASK + i;
@@ -103,7 +107,7 @@ static void taskbar(int hover) {
   box(24, y + 10, 12, 2, dim);
   text(30, y - 13, ">_", 12, mint, 1);
   box(59, y - 13, 1, 26, 0x40516a);
-  for (int i = 0; i < 4; i++)
+  for (int i = 0; i < 5; i++)
     if (windows[apps[i]].opened) {
       int app = apps[i];
       icon(app, x + 4, y - 21);
@@ -117,7 +121,7 @@ static void taskbar(int hover) {
   text(width - 168, y - 12, clockbuf, 14, dim, 1);
   power_icon(width - 80, y, 1);
   power_icon(width - 30, y, 0);
-  int id = hover >= TASK && hover < TASK + 4 ? apps[hover - TASK] : hover;
+  int id = hover >= TASK && hover < TASK + 5 ? apps[hover - TASK] : hover;
   if ((my >= height - 52 && id >= 0 && id <= CONSOLE) || hover == COG) {
     int left = clamp(mx - 77, 4, width - 158);
     int top = hover == COG ? my + 23 : height - 94;

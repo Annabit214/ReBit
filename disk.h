@@ -42,10 +42,13 @@ enum {
   DM_INIT,
   DM_RESIZE,
   DM_MOVE,
+  DM_CHECK,
+  DM_REPAIR,
   DM_COUNT
 };
-static const char *dm_verbs[] = {"New",     "Rename", "Format", "Delete",
-                                 "New GPT", "Resize", "Move"};
+static const char *dm_verbs[] = {"New",    "Rename",  "Format",
+                                 "Delete", "New GPT", "Resize",
+                                 "Move",   "Check",   "Repair"};
 typedef unsigned long long Bytes;
 typedef struct {
   char path[96], name[144], fs[40], label[144], uuid[80], flags[80];
@@ -318,6 +321,10 @@ static int dm_allowed(Layout *l, int row, int op) {
     return op == DM_CREATE;
   if (op == DM_RENAME)
     return !strcmp(l->table, "gpt");
+  if (op == DM_CHECK || op == DM_REPAIR)
+    return dm_ext(s) || !strcmp(s->fs, "ntfs") || !strcmp(s->fs, "exfat") ||
+           !strcmp(s->fs, "vfat") || !strcmp(s->fs, "fat16") ||
+           !strcmp(s->fs, "fat32");
   if (op == DM_RESIZE || op == DM_MOVE)
     return dm_ext(s) || !strcmp(s->fs, "ntfs");
   return op == DM_FORMAT || op == DM_DELETE;
@@ -502,7 +509,8 @@ static int dm_commit(Layout *l, int row, int op, const char *arg, int binary,
 static int dm_apply(Layout *l, int row, int op, const char *arg, int binary) {
   if (!dm_valid(l, row, op, arg, binary))
     return 0;
-  int fd = open(l->node, O_RDWR | O_EXCL | O_CLOEXEC | O_NOFOLLOW);
+  int fd = open(l->node, (op == DM_CHECK ? O_RDONLY : O_RDWR) | O_EXCL |
+                             O_CLOEXEC | O_NOFOLLOW);
   if (fd < 0)
     return dm_fail("Busy or protected. Unmount every partition first.");
   static Layout fresh;
@@ -511,12 +519,13 @@ static int dm_apply(Layout *l, int row, int op, const char *arg, int binary) {
     dm_fail("Disk in use. Close Files and unmount volumes.");
   else if (!dm_scan(&fresh, l->node) || memcmp(&fresh, l, sizeof fresh))
     dm_fail("Disk changed. Refresh and review the layout.");
-  else if (op == DM_FORMAT) {
+  else if (op == DM_FORMAT || op == DM_CHECK || op == DM_REPAIR) {
     // mkfs takes its own exclusive partition claim. Release the parent claim.
     close(fd);
     Slice *s = &l->parts[row];
     unsigned long long seq = 0;
-    int target = open(s->path, O_RDWR | O_EXCL | O_NOFOLLOW | O_CLOEXEC);
+    int target = open(s->path, (op == DM_CHECK ? O_RDONLY : O_RDWR) | O_EXCL |
+                                   O_NOFOLLOW | O_CLOEXEC);
     if (target < 0)
       return dm_fail("Partition in use or read only.");
     int same = !ioctl(target, BLKGETDISKSEQ, &seq) && seq == l->seq &&
@@ -524,7 +533,25 @@ static int dm_apply(Layout *l, int row, int op, const char *arg, int binary) {
     close(target);
     if (!same)
       return dm_fail("Partition changed. Refresh.");
-    return dm_format(s, arg);
+    if (op == DM_FORMAT)
+      return dm_format(s, arg);
+    int repair = op == DM_REPAIR;
+    const char *tool = dm_ext(s)                 ? "/sbin/e2fsck"
+                       : !strcmp(s->fs, "ntfs")  ? "/usr/bin/ntfsfix"
+                       : !strcmp(s->fs, "exfat") ? "/usr/sbin/fsck.exfat"
+                                                 : "/sbin/fsck.fat";
+    char *flag = !repair                   ? "-n"
+                 : dm_ext(s)               ? "-p"
+                 : !strcmp(s->fs, "ntfs")  ? NULL
+                 : !strcmp(s->fs, "exfat") ? "-p"
+                                           : "-a";
+    char *args[] = {(char *)tool, flag, s->path, NULL};
+    if (!flag) {
+      args[1] = s->path;
+      args[2] = NULL;
+    }
+    return dm_tool(args, 0) ||
+           dm_fail("Check needed. Inspect /run/rebit-resize.log");
   } else
     ok = dm_commit(l, row, op, arg, binary, &fd, 0);
   if (fd >= 0)

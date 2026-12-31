@@ -480,7 +480,10 @@ static void file_overlay(void) {
             : "Enter a name. Existing files will not be overwritten.";
     text(x + 23, y + 47, msg, 14, dim, 0);
     roundbox(x + 21, y + 79, 410, 35, 5, replace_input ? 0x345370 : bg);
-    fit(x + 30, y + 84, 389, input, mint, 15);
+    if (naming())
+      input_text(x + 30, y + 84, 389, input);
+    else
+      fit(x + 30, y + 84, 389, input, mint, 15);
     fit(x + 23, y + 116, 404, reason, 0xffad9c, 13);
     roundbox(x + 126, y + 146, 139, 36, 6, 0x30465e);
     text(x + 195, y + 152, "Cancel", 14, ink, 1);

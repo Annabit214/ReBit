@@ -25,7 +25,7 @@ INIT
 # Preserve dependency order, then discard each module's archive after loading.
 for mod in xhci_pci ehci_pci uhci_hcd ohci_pci usbhid hid_generic psmouse mousedev loop isofs \
     sd_mod usb_storage uas ahci nvme virtio_pci virtio_blk ext4 vfat nls_cp437 \
-    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs; do
+    nls_iso8859-1 nls_utf8 exfat ntfs3 btrfs efivarfs; do
     modprobe -S "$k" --show-depends "$mod" >> /tmp/deps
 done
 awk '$1=="insmod" && !seen[$2]++ {print $2}' /tmp/deps | while read -r file; do
@@ -39,7 +39,7 @@ libraries() {
         cp -L "$f" "$r$f"
     done
 }
-for tool in parted partprobe lsblk blkid fdisk cfdisk sfdisk partx findmnt wipefs \
+for tool in efibootmgr ntfsfix ntfsinfo ntfsundelete parted partprobe lsblk blkid fdisk cfdisk sfdisk partx findmnt wipefs \
     blockdev lscpu losetup mountpoint uuidgen lslocks dmesg e2label dumpe2fs \
     mkntfs ntfsresize ntfslabel ntfsclone ntfscp e2fsck mke2fs tune2fs resize2fs fatlabel mkfs.fat fsck.fat exfatlabel mkfs.exfat fsck.exfat; do
     f=$(command -v "$tool")
@@ -62,10 +62,14 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 0.7   /   Command guide
+ReBit 0.8   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
+  diskpart              ReBit interactive disk shell (help for subset)
+  chkdsk /dev/PART      Offline filesystem check. Use /f for limited repair
+  rebit-bios            Firmware details and UEFI boot entries
+  bcdboot bootrec sfc dism   Export commands for Windows Recovery
   mkntfs ntfsresize ntfslabel ntfsclone ntfscp   NTFS tools
   lsblk -f              Filesystems, labels and UUIDs
   findmnt               Mounted volumes
@@ -82,6 +86,18 @@ HELP
 chmod +x "$r/bin/rebit-help"
 gcc -Os -Wall -Wextra -s disk-cli.c -o "$r/bin/rebit-disk" -lparted -lblkid
 libraries "$r/bin/rebit-disk"
+ln -s rebit-disk "$r/bin/diskpart"
+ln -s rebit-disk "$r/bin/chkdsk"
+cp rebit-bios "$r/bin/"
+chmod +x "$r/bin/rebit-bios"
+for tool in diskpart chkdsk; do
+    cp windows-recovery "$r/etc/$tool"
+    chmod +x "$r/etc/$tool"
+done
+for tool in bcdboot bootrec bootred sfc dism DISM; do
+    cp windows-recovery "$r/bin/$tool"
+    chmod +x "$r/bin/$tool"
+done
 if [ -f gui.c ]; then
     gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm -lblkid -lparted
     libraries "$r/bin/gui"

@@ -2,25 +2,48 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, Disk Management and power controls.
 
-[ReBit 0.7 update notes](UPDATE-0.7.md)
+[ReBit 0.8 update notes](UPDATE-0.8.md)
 
-![ReBit Disk Management in a test VM](disks.png)
+![ReBit resize and move preview in QEMU](resize.png)
 
 ## Disk Management
 
 - Open **Disks** or press Ctrl+G. Select a drive with the left/right buttons or arrow keys. Refresh with Ctrl+R after connecting a drive. Select a colored segment or row to inspect a partition.
 - Toggle **MB/GB** and **MiB/GiB** for decimal or binary units in Disks and Files. Settings last for the desktop session. Unallocated space lies outside partitions. The map hides gaps smaller than 1 MiB and gives small partitions a minimum display width.
 - Back up first. Close Files to release its mounts and unmount any remaining partitions on the target disk. Verify the target by device, model, capacity and contents. Never edit an active or hibernated system.
+- Right-click a partition or an unallocated area in the table or map. Enter opens the menu for the selected row. Choose **Check filesystem** for an offline check or queue **Repair filesystem** after backing up. NTFS checks and repairs are limited.
 - Switch **Writes off** to **Writes on** for one batch. Add changes, open **Queue**, review each target, then type the disk identifier and click **Apply**. Undo removes the last pending edit. Clear discards the queue. Esc closes a dialog. File System has its own write switch.
-- A queue holds five edits on one drive using the original layout. Each row allows one change, optionally preceded by a GPT rename. Apply and refresh before using newly freed space or formatting a newly created partition. Conflicting or changed ranges are rejected.
+- A queue holds five edits on one drive using the original layout. Each row allows one change or a compatible pair of resize and move actions, optionally preceded by a GPT rename. Apply and refresh before using newly freed space or formatting a newly created partition. Conflicting or changed ranges are rejected.
 - Applying blocks the desktop. Wait for completion. There is no rollback. An error stops the batch and clears pending entries. Earlier changes can remain, and an interrupted operation can leave a partial change. Inspect the disk before retrying.
-- **Resize** changes the filesystem and partition together for offline ext2/3/4 and clean NTFS. Enter a whole target size (minimum 16 MiB) or `max` for adjacent free space. The filesystem must fit. Check `/run/rebit-resize.log` on failure. NTFS may require a Windows disk check after resizing. Never force past a dirty or hibernated volume.
-- **Move** takes a whole, absolute start offset from the beginning of the same drive in the selected units, rounded down to a sector. Use a separate unallocated span large enough for the entire ext or NTFS partition. Leave at least 1 MiB at the start of the disk. ReBit copies and compares the data before changing the table. The old bytes remain. Use data partitions only. Moving a system volume can break boot.
+- **Resize / Move** supports offline ext2/3/4 and clean NTFS. Drag the right handle to resize. Drag the body or left handle to move. Enter decimal values for preceding space, size and following space. Tab switches fields. The before/after values are relative to the displayed span. The absolute start and exclusive end are below the fields.
+- Choose MiB or sector alignment. **Find move destination** cycles through free spans on the same disk. Gray marks the original position in the local span. The green outline previews the result. Actual filesystem usage can raise the 16 MiB minimum. The filesystem tools perform final checks during Apply.
+- Moves require a separate free destination at least 1 MiB from disk start. ReBit verifies the copy before switching the table. Source bytes remain. Use data partitions only. Moving a system partition can break boot. For a combined edit, shrink before moving or move before growing. These occupy two queue slots. Undo removes one step.
+- Check `/run/rebit-resize.log` on failure. NTFS may require a Windows disk check after resizing. Never force past a dirty or hibernated volume.
+
+![Reviewing both changes](disks.png)
+
 - **New GPT** initializes a disk with no detected signature and zeroed first and last MiB. These checks cannot prove the disk is empty.
 - **New** creates a Linux-type primary partition in unallocated space. Enter a whole number of MB or MiB, or `max`. The start aligns to a 1 MiB boundary. Size rounds down to whole sectors.
 - **Rename** sets the GPT partition name, distinct from the filesystem label. Use up to 36 ASCII letters, digits, spaces or `._+-`.
 - **Format** creates ext4, FAT32, exFAT or NTFS. Existing data can be lost. Partition type codes remain unchanged. **Delete** removes a partition entry. Neither action securely erases the underlying data.
 - Primary GPT and simple MBR layouts only. No extended MBR editing or overlapping moves. See [GParted source notes](UPSTREAM.md).
+
+## BIOS and UEFI
+
+- Open **BIOS** to view firmware details. The cog switches between firmware date and motherboard model. UEFI mode shows the current boot entry, one-time selection and ordered entries.
+- Select an entry, move it up or down and choose **Apply order**. **Reset** discards staged changes. **Boot next** schedules a single boot, and **Clear next** removes the override. Type `UEFI` to confirm firmware writes. The app checks the original list before writing and reads the result back.
+- Only existing entries in BootOrder are editable. Firmware can refuse changes. Review `efibootmgr` and `/run/rebit-efi.log` if verification fails. Legacy BIOS mode shows hardware information only.
+- `rebit-bios` prints details. Root commands `efibootmgr -n ID`, `efibootmgr -N` and `efibootmgr -o ID,ID,...` write immediately. Use four-digit hexadecimal IDs and preserve every entry when reordering.
+
+![Firmware settings in OVMF](bios.png)
+
+## Recovery commands
+
+- `diskpart` is a ReBit compatibility subset. Use `help`, `list disk`, `select disk N`, `list partition`, `select partition N` and `detail partition`. Numbers are local to this session. Always verify device paths and sizes.
+- `create partition primary` uses the first gap. `delete partition`, `format fs=ntfs quick`, `extend`, `shrink desired=MiB`, `check` and `repair` use the ReBit queue. Use `list pending`, `undo`, `clear`, `apply` or `exit`. Reopen after Apply.
+- `chkdsk /dev/PART` calls read-only Linux checks. Adding `/f` asks before attempting a repair. Back up first. NTFS uses [ntfsfix](https://manpages.debian.org/testing/ntfs-3g/ntfsfix.8.en.html), which only fixes basic problems and can schedule a Windows check. Use Windows Recovery for full CHKDSK. The terminal also includes `ntfsinfo` and `ntfsundelete`.
+- `bcdboot`, `bootrec` (also `bootred`), `sfc`, `dism` and `DISM` prepare commands for a separate Windows Recovery environment. Run a name for help. Use `--export /absolute/path/job.cmd` followed by simple Windows arguments. DiskPart and CHKDSK also support export. Paths with spaces and shell syntax are rejected.
+- Example — `bootrec --export /tmp/scan.cmd /ScanOs`. Copy the job to writable media before shutdown. Check all drive letters again in recovery. Inspect the file and run it manually in a Windows recovery command prompt with the requested executable and findstr available. It asks for RUN before executing. Export does not run Windows repair software inside ReBit. See the [recovery roadmap](ROADMAP.md).
 
 ## Terminal tools
 
@@ -34,7 +57,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 ## Windows and Text Editor
 
-- Terminal, Files, Editor and Disks each have a window. Drag title bars to arrange them. Click a window to focus it. Hover over an icon to identify it. Only open apps appear on the taskbar. Click an icon to minimize or restore it. Console and power controls stay available. One window per app.
+- Terminal, Files, Editor, BIOS and Disks each have a window. Drag title bars to arrange them. Click a window to focus it. Hover over an icon to identify it. Only open apps appear on the taskbar. Click an icon to minimize or restore it. Console and power controls stay available. One window per app.
 - Each title bar has a settings cog. Change Terminal wheel speed, Files units and hidden files, Editor line numbers, or Disk Management units and the flags/start column on wide windows. Settings last until you exit the desktop.
 - Launch Editor for a blank document, or click a file in Files. Click to move the caret. New (Ctrl+N) starts over. Esc closes the editor. Save or discard changes before opening another document.
 - Save (Ctrl+S) updates the original file, even after browsing elsewhere. Untitled documents use Save As.
@@ -86,7 +109,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 Drag the title bar to move the window. Minimize preserves the shell. Closing the terminal ends its session. Console, Reboot and Shut down ask for confirmation. Tab switches the selected button and Enter activates it.
 
-Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned features. No firmware editing or downloads are implemented.
+Boot Config, Drivers and BIOS Mod remain preview icons.
 
 ## Storage and limits
 
@@ -98,7 +121,7 @@ Boot Config, Drivers, BIOS and BIOS Mod are preview icons. They explain planned 
 
 ## Virtual USB test
 
-On Linux with Docker and Wayland, run these from the project directory. The first run downloads the QEMU image dependencies. Each VM boots the local ISO read-only with 256 MiB RAM, no host disks and no network. KVM is optional.
+On Linux with Docker and Wayland, run these from the project directory. The first run downloads the QEMU image dependencies. UEFI uses a disposable firmware snapshot. Each VM boots the local ISO read-only with 256 MiB RAM, no host disks and no network. KVM is optional.
 
 ```sh
 sh build.sh        # rebuild after source changes

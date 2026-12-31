@@ -5,10 +5,11 @@ cd "$(dirname "$0")"
 docker build -f Dockerfile.vm -t rebit-vm .
 case ${1:-bios} in
     bios) set -- ;;
-    uefi) set -- -bios /usr/share/OVMF/OVMF.fd ;;
+    uefi) set -- -drive if=pflash,format=raw,readonly=on,file=/usr/share/OVMF/OVMF_CODE.fd \
+        -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS.fd ;;
     *) echo 'Usage: sh vm.sh [bios|uefi]' >&2; exit 2 ;;
 esac
-set -- rebit-vm "$@" -name ReBit-0.7 -m 256 -nic none -vga std \
+set -- rebit-vm "$@" -name ReBit-0.8 -m 256 -nic none -vga std \
     -device qemu-xhci -drive file=/ReBit.iso,format=raw,if=none,id=stick,readonly=on \
     -device usb-storage,drive=stick,bootindex=1
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

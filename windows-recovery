@@ -1,0 +1,43 @@
+#!/bin/sh
+# Export a reviewed command for an administrator to run in Windows Recovery.
+set -eu
+tool=${0##*/}
+case "$tool" in
+    bootred) tool=bootrec ;;
+    DISM) tool=dism ;;
+    bcdboot|bootrec|sfc|dism|diskpart|chkdsk) ;;
+    *) echo 'Use bcdboot, bootrec, sfc, dism or chkdsk.'; exit 2 ;;
+esac
+echo "$tool requires Windows Recovery or WinPE. Nothing has been repaired."
+echo 'Check drive letters in the recovery environment before running commands.'
+if [ "${1-}" != --export ]; then
+    echo "Usage: $tool --export /path/new.cmd [Windows arguments]"
+    case "$tool" in
+        bcdboot) echo 'Windows boot files and BCD. Use /? to review firmware and system partition options.' ;;
+        bootrec) echo 'Windows boot recovery. /ScanOs lists candidate Windows installations.' ;;
+        sfc) echo 'System file check. Specify offline boot and Windows paths in recovery.' ;;
+        dism) echo 'Image servicing. Use /Image with the offline Windows volume.' ;;
+    esac
+    exit 2
+fi
+shift
+file=${1-}
+case "$file" in /*.cmd) ;; *) echo 'Choose an absolute path ending in .cmd'; exit 2;; esac
+shift
+line=$tool
+for arg do
+    case "$arg" in
+        ''|*[!a-zA-Z0-9_./:?=\\-]*) echo 'Only simple Windows arguments without spaces or shell syntax are supported.'; exit 2 ;;
+    esac
+    line="$line $arg"
+done
+if [ "$line" = "$tool" ]; then line="$line /?"; fi
+[ "${#line}" -le 1024 ] || exit 2
+echo "Exporting only: $line"
+set -C
+[ ! -e "$file" ] && [ ! -L "$file" ] || { echo 'Destination exists.'; exit 1; }
+{
+    printf '%s\r\n' '@echo off' 'echo Verify the offline drive letters and back up first.' "echo $line" 'set "answer="' 'set /p "answer=Type RUN to execute in Windows Recovery: "' 'set answer 2>nul | "%SystemRoot%\System32\findstr.exe" /x /l /c:"answer=RUN" >nul || exit /b 2'
+    printf '"%%SystemRoot%%\\System32\\%s.exe" %s\r\n' "$tool" "${line#* }"
+} > "$file"
+echo "Created $file. Review and run manually in Windows Recovery."

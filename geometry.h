@@ -16,6 +16,10 @@ static int dm_geometry(Layout *l, int row, int op, const char *arg, int binary,
   Bytes unit = binary ? 1048576 : 1000000;
   char *tail;
   Bytes value = strtoull(arg, &tail, 10);
+  if (!strcmp(tail, "B")) {
+    unit = 1;
+    tail++;
+  }
   int maximum = op == DM_RESIZE && !strcmp(arg, "max");
   if (!maximum && (!isdigit((unsigned char)*arg) || *tail || !value ||
                    value > l->size / unit))
@@ -73,8 +77,10 @@ static int dm_tool(char *const args[], int confirm) {
   close(input[1]);
   pid_t child = fork();
   if (!child) {
-    int logfd = open("/run/rebit-resize.log",
-                     O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
+    int logfd =
+        open(!strcmp(args[0], "/usr/sbin/efibootmgr") ? "/run/rebit-efi.log"
+                                                      : "/run/rebit-resize.log",
+             O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0600);
     if (logfd < 0 || dup2(input[0], 0) < 0 || dup2(logfd, 1) < 0 ||
         dup2(logfd, 2) < 0)
       _exit(126);
@@ -88,7 +94,13 @@ static int dm_tool(char *const args[], int confirm) {
   while (waitpid(child, &status, 0) < 0)
     if (errno != EINTR)
       return 0;
-  return status == 0;
+  // fsck status 1 means errors corrected only for these repair modes.
+  return status == 0 ||
+         (WIFEXITED(status) && WEXITSTATUS(status) == 1 &&
+          (!strcmp(args[0], "/sbin/e2fsck") ||
+           !strcmp(args[0], "/usr/sbin/fsck.exfat") ||
+           !strcmp(args[0], "/sbin/fsck.fat")) &&
+          args[1] && (!strcmp(args[1], "-p") || !strcmp(args[1], "-a")));
 }
 static int dm_resize_fs(Slice *s, Bytes length) {
   int shrinking = length < s->size;

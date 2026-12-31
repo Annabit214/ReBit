@@ -13,4 +13,7 @@ while read -r file; do
     insmod /run/load.ko 2>>/run/drivers.log
     rm "/modules/$file" /run/load.ko
 done < /etc/modules
+if [ -d /sys/firmware/efi/efivars ]; then
+    mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+fi
 exec /sbin/init

@@ -124,8 +124,8 @@ struct window {
   int x, y, w, h, normal_x, normal_y, full, opened;
 };
 static struct window windows[EDITOR + 1];
-static const int apps[] = {TERM, FILES, EDITOR, DISK};
-static int stack[4], depth;
+static const int apps[] = {TERM, FILES, EDITOR, DISK, BIOS};
+static int stack[5], depth;
 #define wx windows[drives].x
 #define wy windows[drives].y
 #define ww windows[drives].w
@@ -318,10 +318,15 @@ static int step(void) { return clamp((height - 58) / 8, 52, 98); }
 
 static void draw(void);
 static void present(int);
+// clang-format off
 #include "disk-ui.h"
 #include "editor.h"
+#include "bios.h"
 #include "desktop.h"
+// clang-format on
 static int hit(void) {
+  if (bconfirm)
+    return bios_hit();
   if (settings)
     return settings_hit();
   if (dialog)
@@ -343,10 +348,11 @@ static int hit(void) {
     return -1;
   if (app >= 0) {
     if (my >= wy + 42)
-      return drives == EDITOR  ? editor_hit()
-             : drives == DISK  ? disk_hit()
-             : drives == FILES ? file_hit()
-                               : -1;
+      return drives == BIOS     ? bios_hit()
+             : drives == EDITOR ? editor_hit()
+             : drives == DISK   ? disk_hit()
+             : drives == FILES  ? file_hit()
+                                : -1;
     if (mx >= wx + ww - 40)
       return CLOSE;
     if (mx >= wx + ww - 80)
@@ -393,15 +399,17 @@ static void draw(void) {
     box(wx, wy + 26, ww, 16, panel);
     roundbox(wx + 14, wy + 10, 24, 22, 5, mint);
     text(wx + 26, wy + 8,
-         drives == EDITOR  ? "T"
-         : drives == FILES ? "F"
-         : drives          ? "D"
-                           : ">_",
+         drives == BIOS     ? "B"
+         : drives == EDITOR ? "T"
+         : drives == FILES  ? "F"
+         : drives           ? "D"
+                            : ">_",
          14, bg, 1);
     text(wx + 50, wy + 9,
-         drives == EDITOR  ? (doc.binary ? "Hex Viewer" : "Text Editor")
-         : drives == FILES ? (writable() ? "File System   /   Read & write"
-                                         : "File System   /   Read only")
+         drives == BIOS     ? "BIOS   /   Firmware"
+         : drives == EDITOR ? (doc.binary ? "Hex Viewer" : "Text Editor")
+         : drives == FILES  ? (writable() ? "File System   /   Read & write"
+                                          : "File System   /   Read only")
          : drives
              ? (armed ? "Disk Management   /   Writes on" : "Disk Management")
              : "Terminal   /   root@rebit",
@@ -422,7 +430,9 @@ static void draw(void) {
         line(x - 5, y + 5, x + 5, y - 5, ink);
       }
     }
-    if (drives == EDITOR)
+    if (drives == BIOS)
+      bios_draw();
+    else if (drives == EDITOR)
       editor_draw();
     else if (drives == FILES)
       file_draw();
@@ -433,6 +443,8 @@ static void draw(void) {
   }
   drives = active;
   taskbar(hit());
+  if (bconfirm)
+    bios_prompt();
   if (settings)
     settings_draw();
   if (dialog)
@@ -495,7 +507,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  0.7\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  0.8\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -522,11 +534,16 @@ static void action(int id) {
     settings = 1;
     return;
   }
-  if (id >= TASK && id < TASK + 4) {
+  if (id >= TASK && id < TASK + 5) {
     int app = apps[id - TASK];
     id = (!hidden && drives == app) ? MIN : app;
   }
   switch (id) {
+  case BIOS:
+    if (!windows[BIOS].opened)
+      bios_load();
+    raise_app(BIOS);
+    break;
   case EDITOR:
     if (!doc.data && !new_document())
       break;
@@ -598,7 +615,9 @@ static void action(int id) {
     modal = 0;
     break;
   default:
-    if (id >= D_PREV)
+    if (id >= B_REFRESH)
+      bios_action(id);
+    else if (id >= D_PREV)
       disk_action(id);
     else if (id >= BACK)
       file_action(id);
@@ -610,6 +629,10 @@ static void action(int id) {
 }
 static void key(char *buf, int n) {
   unsigned c = buf[0];
+  if (bconfirm) {
+    bios_key(buf, n);
+    return;
+  }
   if (settings) {
     if (c == 27 || c == 13)
       settings = 0;
@@ -658,6 +681,8 @@ static void key(char *buf, int n) {
     }
   } else if (n == 1 && c == 5 && (!term || drives || hidden))
     action(FILES);
+  else if (!hidden && drives == BIOS && focus < 0)
+    bios_key(buf, n);
   else if (!hidden && drives == DISK && focus < 0)
     disk_key(buf, n);
   else if (!hidden && drives == FILES && focus < 0)
@@ -706,9 +731,11 @@ static int pointer(void) {
   int redraw = 0;
   while (read(mouse, b, packet) == packet) {
     if (packet == 4 && b[3] && !modal && !menu && !prompt && !dialog &&
-        !settings && !hidden && inside(wx, wy, ww, wh)) {
+        !bconfirm && !settings && !hidden && inside(wx, wy, ww, wh)) {
       int delta = (int8_t)b[3] * (drives == TERM ? wheel_lines : 3);
-      if (drives == DISK)
+      if (drives == BIOS)
+        bios_select(bsel + delta);
+      else if (drives == DISK)
         disk_select(sel + delta);
       else if (drives == EDITOR)
         editor_scroll(delta);
@@ -721,13 +748,18 @@ static int pointer(void) {
     int before = hit(), left = b[0] & 1;
     mx = clamp(mx + (int)b[1] - ((b[0] & 16) ? 256 : 0), 0, width - 1);
     my = clamp(my - (int)b[2] + ((b[0] & 32) ? 256 : 0), 0, height - 1);
+    if (dialog == 4) {
+      rz_pointer(left, pressed);
+      if (left)
+        redraw = 1;
+    }
     if (dragging) {
       savedX = wx = clamp(mx - dx, 0, width - ww);
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
     }
-    if (!pressed && !modal && !menu && !prompt && !dialog && !settings &&
-        (left || ((b[0] & 2) && !right))) {
+    if (!pressed && !modal && !menu && !prompt && !dialog && !bconfirm &&
+        !settings && (left || ((b[0] & 2) && !right))) {
       int target = window_at();
       if (target >= 0 && target != drives) {
         raise_app(target);
@@ -736,8 +768,14 @@ static int pointer(void) {
     }
     if ((b[0] & 2) && !right && !pressed) {
       menu = 0;
-      if (!dialog && !settings)
-        context_menu();
+      if (!settings && !modal && !prompt && !bconfirm &&
+          (!dialog || dialog == 3)) {
+        dialog = 0;
+        if (!hidden && drives == DISK && window_at() == DISK)
+          disk_context();
+        else
+          context_menu();
+      }
       redraw = 1;
     }
     right = b[0] & 2;
@@ -809,7 +847,7 @@ int main(void) {
   landscape();
   mx = width / 2;
   my = height / 2;
-  for (int i = 0; i < 4; i++) {
+  for (int i = 0; i < 5; i++) {
     drives = apps[i];
     geometry();
     savedX = clamp((width - ww + 90) / 2 + i * 30, 0, width - ww - 2);
