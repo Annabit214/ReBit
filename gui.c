@@ -511,7 +511,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  1.0\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  1.1\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -927,7 +927,13 @@ int main(void) {
       redraw |= pointer();
     if (mouse < 0)
       mouse = connect_mouse();
-    while (waitpid(-1, NULL, WNOHANG) > 0) {
+    pid_t finished;
+    int status;
+    while ((finished=waitpid(-1, &status, WNOHANG)) > 0) {
+      if(finished==probe_pid){
+        probe_end(status);
+        redraw=1;
+      }
     }
   }
   close_browser();

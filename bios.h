@@ -20,6 +20,8 @@ enum {
   B_PREV,
   B_FORWARD,
   B_DETAIL,
+  B_CHIP,
+  B_KNOWN,
   B_TAB = 11030,
   B_ROW = 11100
 };
@@ -203,6 +205,10 @@ static int bios_changed(void) {
 static int bios_allowed(int id) {
   if (id == B_REFRESH)
     return 1;
+  if (probe_pid)
+    return 0;
+  if (id == B_CHIP)
+    return !bios_changed();
   if (id == B_SETUP)
     return setup_state >= 0 && !bios_changed();
   if (id == B_TIMEOUT)
@@ -284,7 +290,12 @@ static void bios_action(int id) {
   if (bconfirm) {
     if (id == B_CANCEL)
       bconfirm = 0;
-    else if (id == B_OK && !strcmp(btoken, "UEFI"))
+    else if (id == B_OK && bconfirm == B_CHIP) {
+      if (!strcmp(btoken, "READ")) {
+        bconfirm = 0;
+        probe_start();
+      }
+    } else if (id == B_OK && !strcmp(btoken, "UEFI"))
       bios_commit();
     return;
   }
@@ -294,6 +305,11 @@ static void bios_action(int id) {
       cat_query[0] = 0;
       cat_filter();
     }
+    return;
+  }
+  if (id == B_KNOWN && btab == IMAGE_TAB) {
+    cat_known_only = !cat_known_only;
+    cat_filter();
     return;
   }
   if (id == B_DETAIL && browsing()) {
@@ -340,6 +356,8 @@ static void bios_action(int id) {
     return;
   if (id == B_REFRESH) {
     bios_load();
+    if (!probe_pid)
+      *probe_status = 0;
     return;
   }
   if (id == B_UP || id == B_DOWN) {
@@ -374,7 +392,13 @@ static int bios_hit(void) {
     return B_TAB + clamp((x - 16) / ((ww - 32) / TAB_COUNT), 0, TAB_COUNT - 1);
   if (y >= wh - 42 && y < wh - 10 && x >= ww - 126)
     return B_REFRESH;
+  if ((btab == OVERVIEW || browsing()) && y >= wh - 42 && y < wh - 11 &&
+      x >= ww - 250 && x < ww - 134)
+    return B_CHIP;
   if (browsing()) {
+    if (btab == IMAGE_TAB && x >= ww - 396 && x < ww - 270 && y >= 100 &&
+        y < 131)
+      return B_KNOWN;
     if (!cat_detail && y >= 139 && y < 139 + cat_rows() * row_height() &&
         cat_top + (y - 139) / row_height() < cat_hits)
       return B_ROW + cat_top + (y - 139) / row_height();
@@ -495,7 +519,9 @@ static void bios_prompt(void) {
   roundbox(x - 1, y - 1, 478, 182, 11, dim);
   roundbox(x, y, 476, 180, 11, panel);
   char buf[128];
-  if (bconfirm == B_SETUP)
+  if (bconfirm == B_CHIP)
+    strcpy(buf, "Chip access can freeze the PC. Desktops only.");
+  else if (bconfirm == B_SETUP)
     strcpy(buf, setup_state ? "Cancel setup on next restart?"
                             : "Open setup on the next restart?");
   else if (bconfirm == B_TIMEOUT)
@@ -511,10 +537,13 @@ static void bios_prompt(void) {
     snprintf(buf, sizeof buf, "Boot %04X once on next startup?",
              working.order[bsel]);
   fit(x + 20, y + 10, 436, buf, ink, 18);
-  text(x + 20, y + 44, "Writes firmware settings. Type UEFI to confirm.", 14,
-       0xffbd84, 0);
+  text(x + 20, y + 44,
+       bconfirm == B_CHIP ? "Save work. Avoid laptops. Type READ for two reads."
+                          : "Writes firmware settings. Type UEFI to confirm.",
+       14, 0xffbd84, 0);
   roundbox(x + 20, y + 79, 430, 30, 5, bg);
   input_text(x + 29, y + 82, 405, btoken);
   d_button(x + 228, y + 130, 100, "Cancel", ink, 1);
-  d_button(x + 338, y + 130, 116, "Apply", mint, !strcmp(btoken, "UEFI"));
+  d_button(x + 338, y + 130, 116, bconfirm == B_CHIP ? "Read chip" : "Apply",
+           mint, !strcmp(btoken, bconfirm == B_CHIP ? "READ" : "UEFI"));
 }

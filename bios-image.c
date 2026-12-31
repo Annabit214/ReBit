@@ -15,6 +15,66 @@ static unsigned u16(const Byte *p) { return p[0] + 256u * p[1]; }
 static unsigned len24(const Byte *p) { return u16(p) + 65536u * p[2]; }
 static unsigned u32(const Byte *p) { return len24(p) + ((unsigned)p[3] << 24); }
 static int raw;
+static char binding[1024];
+// HII buffer stores and UEFI variables share a layout only on some firmware.
+// Export candidate coordinates, never a write location or a presumed value.
+typedef struct {
+  unsigned id, size;
+  char file[115];
+} Store;
+static Store stores[512];
+static unsigned store_count;
+static void get_stores(const Byte *p, unsigned n) {
+  store_count = 0;
+  for (unsigned j = 4; j < n;) {
+    const Byte *q = p + j;
+    unsigned len = q[1] & 127;
+    j += len;
+    if (*q != 0x24 && *q != 0x26)
+      continue;
+    int efi = *q == 0x26;
+    unsigned start = efi ? 26 : 22;
+    if (len <= start + 1 || q[len - 1] || len - start > 76)
+      continue;
+    if (store_count == 512) {
+      store_count = 0;
+      return;
+    }
+    Store *s = stores + store_count++;
+    s->id = u16(q + (efi ? 2 : 18));
+    s->size = u16(q + start - 2);
+    const Byte *g = q + (efi ? 4 : 2);
+    for (unsigned k = start; k < len - 1; k++)
+      if (!((q[k] >= 'A' && q[k] <= 'Z') || (q[k] >= 'a' && q[k] <= 'z') ||
+            (q[k] >= '0' && q[k] <= '9') || q[k] == '_'))
+        s->size = 0;
+    snprintf(s->file, sizeof s->file,
+             "%.75s-%08x-%04x-%04x-%02x%02x-%02x%02x%02x%02x%02x%02x",
+             q + start, u32(g), u16(g + 4), u16(g + 6), g[8], g[9], g[10],
+             g[11], g[12], g[13], g[14], g[15]);
+  }
+}
+static void bind_question(const Byte *q, unsigned len) {
+  if (len < 14 || !u16(q + 8) || (*q != 5 && *q != 6 && *q != 7))
+    return;
+  unsigned width = *q == 6 ? 1 : 1u << (q[13] & 3);
+  if (*q != 6 && (len < 14 + 3 * width || !(q[13] & 0x30)))
+    return;
+  unsigned off = u16(q + 10);
+  Store *found = NULL;
+  for (unsigned k = 0; k < store_count; k++) {
+    if (stores[k].id != u16(q + 8))
+      continue;
+    if (found)
+      return;
+    found = stores + k;
+  }
+  if (!found || off + width > found->size)
+    return;
+  snprintf(binding, sizeof binding, "%s %u %u %u %u", found->file, found->size,
+           off, width, *q);
+}
+
 static unsigned packages, questions, gaps, volumes, expanded, records;
 static size_t work = 256 * MB;
 static void spend(size_t n) {
@@ -31,7 +91,8 @@ static void row(char group, const char *name, const char *detail,
     exit(2);
   }
   if (!raw)
-    printf("%c\t%s\t%s\t%s\n", group, name, detail, info);
+    printf("%c\t%s\t%s\t%s\t%s\n", group, name, detail, info, binding);
+  binding[0] = 0;
   if (group == 'T')
     gaps++;
   else
@@ -139,6 +200,8 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
                   const Byte *s) {
   unsigned n = len24(p);
   packages++;
+  get_stores(p, n);
+  unsigned depth_now = 0, vendor_scope = 0;
   char loc[130], menu[130] = "", name[200], info[640];
   snprintf(loc, sizeof loc, "Section %X / forms %X", section, offset);
   if (!s || !index_strings(s)) {
@@ -158,6 +221,16 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       for (unsigned k = 0; k < len; k++)
         printf("%02X", q[k]);
       putchar('\n');
+    }
+    if (op == 0x29) {
+      if (depth_now == vendor_scope)
+        vendor_scope = 0;
+      depth_now--;
+    }
+    if (q[1] & 128) {
+      depth_now++;
+      if (op == 0x5f && !vendor_scope)
+        vendor_scope = depth_now;
     }
     if (op == 1 && len >= 6) {
       label(u16(q + 4), menu, sizeof menu);
@@ -189,6 +262,8 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       snprintf(name, sizeof name, "String #%u", u16(q + 2));
     snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
              section, offset, pos);
+    if (supported && !vendor_scope)
+      bind_question(q, len);
     if (op == 5 && (q[1] & 128)) {
       unsigned depth = 1;
       for (unsigned j = i; j < n && depth;) {
@@ -197,6 +272,21 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
         if (p[j] == 9 && l >= 6) {
           char choice[110];
           label(u16(p + j + 2), choice, sizeof choice);
+          if (*binding) {
+            unsigned t = p[j + 5];
+            if (!*choice || t > 3 || l < 6 + (1u << t) ||
+                strlen(binding) > sizeof binding - 24 ||
+                strlen(info) + strlen(choice) + 6 >= sizeof info ||
+                strstr(choice, "  |  "))
+              binding[0] = 0;
+            else {
+              uint64_t value = 0;
+              memcpy(&value, p + j + 6, 1u << t);
+              snprintf(binding + strlen(binding),
+                       sizeof binding - strlen(binding), " %llu",
+                       (unsigned long long)value);
+            }
+          }
           if (*choice)
             snprintf(info + strlen(info), sizeof info - strlen(info), "  |  %s",
                      choice);

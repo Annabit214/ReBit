@@ -6,16 +6,25 @@ cd /run
 case ${1-} in
     chip|image) ;;
     raw) exec /bin/rebit-image --raw "${2-}" ;;
-    list) if [ -f /run/bios-index ]; then cat /run/bios-index; else cat /etc/msi-index; fi; exit ;;
+    list) if [ -f /run/bios-index ]; then cat /run/bios-index; else /bin/rebit-firmware json; fi; exit ;;
     *) echo 'rebit-bios inspect chip | image /absolute/path/to/ROM | raw /path/to/ROM | list'; exit 2 ;;
 esac
 tmp=$(mktemp -d /run/inspect.XXXXXX)
-trap 'rm -rf "$tmp"' EXIT
+locked=
+trap 'rm -rf "$tmp"; if [ "$locked" ]; then rmdir /run/probing; fi' EXIT
 case $1 in
     chip)
-        [ ! -e /run/board.rom ] || { echo 'Private /run/board.rom already exists. Use image /run/board.rom.'; exit 1; }
-        /bin/rebit-chip > "$tmp/rom"
-        ln "$tmp/rom" /run/board.rom
+        mkdir /run/probing || exit 5
+        locked=yes
+        /bin/rebit-chip "${2-}" > "$tmp/rom"
+        if [ -e /run/board.rom ]; then
+            cmp -s /run/board.rom "$tmp/rom" || {
+                echo 'Contents changed. Previous dump preserved. Restart before another capture.'
+                exit 6
+            }
+        else
+            ln "$tmp/rom" /run/board.rom
+        fi
         echo 'Two matching reads. Keep /run/board.rom private. RAM only.'
         image=/run/board.rom
         source=Chip ;;
@@ -28,7 +37,7 @@ echo "$source" > "$tmp/index"
 sha256sum < "$image" | cut -d' ' -f1 >> "$tmp/index"
 /bin/rebit-image "$image" >> "$tmp/index" || {
     echo 'No usable catalog. The previous index has not changed.'
-    exit 1
+    exit 3
 }
 mv "$tmp/index" /run/bios-index
-echo 'Open BIOS > Image and click Refresh. Truncated shows other records.'
+echo 'Open BIOS > Values and click Refresh. Truncated shows other records.'

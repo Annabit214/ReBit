@@ -190,7 +190,7 @@ static void fw_native(void) {
 }
 static void bios_draw(void) {
   const char *tabs[] = {"Overview", "Monitor",   "Boot", "Advanced",
-                        "Image",    "Truncated", "Setup"};
+                        "Values",   "Truncated", "Setup"};
   int w = (ww - 32) / TAB_COUNT;
   for (int i = 0; i < TAB_COUNT; i++) {
     int x = wx + 16 + w * i, y = wy + 52;
@@ -221,8 +221,7 @@ static void bios_draw(void) {
   else if (browsing())
     status =
         btab == IMAGE_TAB
-            ? "Partial definitions only, not current values. Type to find. Esc "
-              "clears."
+            ? "Stored values may be inactive. Type to find. Esc clears."
             : "Read only. Other records and variable metadata. Esc clears.";
   else if (btab == OVERVIEW || btab == MONITOR)
     status = "Left / Right   Switch tabs      Up / Down   Select or scroll";
@@ -234,7 +233,14 @@ static void bios_draw(void) {
     status = "Only settings reported by the motherboard appear here.";
   else if (btab == SETUP && strncmp(bstatus, "Could not", 9))
     status = "This changes the next startup only. Restart separately.";
-  fit(wx + 20, wy + wh - 39, ww - 162, status, dim, 14);
+  int show_chip = browsing() || btab == OVERVIEW;
+  if (show_chip) {
+    fw_button(wx + ww - 250, wy + wh - 42, 116,
+              probe_pid ? "Reading..." : "Read chip", bios_allowed(B_CHIP), 0);
+    if (*probe_status)
+      status = probe_status;
+  }
+  fit(wx + 20, wy + wh - 39, ww - (show_chip ? 278 : 162), status, dim, 14);
   fw_button(wx + ww - 126, wy + wh - 42, 108,
             bios_changed() ? "Reset order" : "Refresh", 1, 0);
 }

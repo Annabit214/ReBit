@@ -1,11 +1,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 // Immutable view. Index rows never share identifiers with write actions.
+#include <json-c/json.h>
+static pid_t probe_pid;
+static char probe_status[150];
 typedef struct {
   char kind;
-  char *name, *menu, *info;
+  char *name, *menu, *info, *value;
 } CatalogRow;
 static CatalogRow *catalog;
-static int cat_detail;
+static int cat_detail, cat_known_only, cat_known;
 static int *results, cat_count, cat_hits, cat_pos, cat_top, cat_partial;
 static char cat_query[64], cat_source[64];
 static int browsing(void) { return btab == IMAGE_TAB || btab == TRUNCATED; }
@@ -16,140 +19,142 @@ static void cat_move(int delta) {
 }
 static void cat_filter(void) {
   cat_detail = 0;
+  cat_known = 0;
   cat_hits = cat_top = cat_pos = 0;
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
-    if ((r->kind == 'I') != (btab == IMAGE_TAB))
+    if ((r->kind != 'T') != (btab == IMAGE_TAB))
       continue;
-    if (!*cat_query || strcasestr(r->name, cat_query) ||
-        strcasestr(r->menu, cat_query) || strcasestr(r->info, cat_query))
+    int known = strcmp(r->value, "Unknown") != 0;
+    if (!known && cat_known_only && btab == IMAGE_TAB)
+      continue;
+    if (!*cat_query || strcasestr(r->value, cat_query) ||
+        strcasestr(r->name, cat_query) || strcasestr(r->menu, cat_query) ||
+        strcasestr(r->info, cat_query)) {
       results[cat_hits++] = i;
+      cat_known += known;
+    }
   }
 }
 static void cat_add(char kind, const char *name, const char *menu,
-                    const char *info) {
+                    const char *info, const char *value) {
   if (cat_count >= 36864 || !catalog || !results) {
     cat_partial = 1;
     return;
   }
-  CatalogRow r = {kind, strdup(name), strdup(menu), strdup(info)};
-  if (!r.name || !r.menu || !r.info) {
+  CatalogRow r = {kind, strdup(name), strdup(menu), strdup(info),
+                  strdup(value)};
+  if (!r.name || !r.menu || !r.info || !r.value) {
     free(r.name);
     free(r.menu);
     free(r.info);
+    free(r.value);
     cat_partial = 1;
     return;
   }
   catalog[cat_count++] = r;
-}
-static void cat_live(void) {
-  for (int i = 0; i < option_count; i++) {
-    FwOption *o = options_fw + i;
-    if (!o->editable)
-      cat_add('T', o->name, "Live / read only", o->value);
-  }
-  // Preserve unsupported attribute names even when reading their values
-  // would be unsafe or they did not fit in Advanced.
-  DIR *providers = opendir(FW_CLASS);
-  struct dirent *provider;
-  while (providers && (provider = readdir(providers))) {
-    if (provider->d_name[0] == '.')
-      continue;
-    char path[512];
-    snprintf(path, sizeof path, FW_CLASS "/%s/attributes", provider->d_name);
-    DIR *attrs = opendir(path);
-    struct dirent *entry;
-    while (attrs && (entry = readdir(attrs))) {
-      if (entry->d_name[0] == '.')
-        continue;
-      struct stat st;
-      if (fstatat(dirfd(attrs), entry->d_name, &st, AT_SYMLINK_NOFOLLOW) ||
-          !S_ISDIR(st.st_mode))
-        continue;
-      int seen = 0;
-      for (int i = 0; i < option_count; i++)
-        if (!strcmp(options_fw[i].provider, provider->d_name) &&
-            !strcmp(options_fw[i].key, entry->d_name)) {
-          seen = 1;
-          break;
-        }
-      if (!seen)
-        cat_add('T', entry->d_name, "Attribute name only", provider->d_name);
-    }
-    if (attrs)
-      closedir(attrs);
-  }
-  if (providers)
-    closedir(providers);
-  // Variable names and sizes are metadata, not individual setup settings.
-  DIR *dir = opendir(EFI_ROOT);
-  struct dirent *e;
-  while (dir && (e = readdir(dir))) {
-    char *key = e->d_name;
-    size_t len = strlen(key);
-    if (len < 38 || key[len - 37] != '-')
-      continue;
-    struct stat st;
-    char detail[160], name[260];
-    snprintf(name, sizeof name, "%.*s", (int)len - 37, key);
-    if (fstatat(dirfd(dir), key, &st, AT_SYMLINK_NOFOLLOW) ||
-        !S_ISREG(st.st_mode))
-      continue;
-    snprintf(detail, sizeof detail,
-             "Live variable   /   %s   /   %lld bytes including attributes",
-             key + len - 36, (long long)st.st_size);
-    cat_add('T', name, "UEFI metadata", detail);
-  }
-  if (dir)
-    closedir(dir);
 }
 static void cat_load(void) {
   for (int i = 0; i < cat_count; i++) {
     free(catalog[i].name);
     free(catalog[i].menu);
     free(catalog[i].info);
+    free(catalog[i].value);
   }
   cat_partial = cat_count = 0;
   if (!catalog)
     catalog = calloc(36864, sizeof *catalog);
   if (!results)
     results = calloc(36864, sizeof *results);
-  cat_live();
-  strcpy(cat_source, "No image");
-  FILE *f = fopen("/run/bios-index", "r");
-  if (!f)
-    f = fopen("/etc/msi-index", "r");
-  if (f) {
-    char line[1400];
-    if (fgets(cat_source, sizeof cat_source, f) &&
-        fgets(line, sizeof line, f)) {
-      cat_source[strcspn(cat_source, "\r\n")] = 0;
-      while (fgets(line, sizeof line, f)) {
-        if (!strchr(line, '\n')) {
-          cat_partial = 1;
-          break;
-        }
-        line[strcspn(line, "\r\n")] = 0;
-        char *p = line, *type = strsep(&p, "\t"), *name = strsep(&p, "\t"),
-             *menu = strsep(&p, "\t");
-        if (!p || !name || !menu || (*type != 'I' && *type != 'T')) {
+  strcpy(cat_source, "Reader unavailable");
+  FILE *pipe = popen("/bin/rebit-bios json", "r");
+  struct json_object *root = pipe ? json_object_from_fd(fileno(pipe)) : NULL;
+  int ok = pipe && pclose(pipe) == 0;
+  if (root && ok) {
+    struct json_object *settings = json_object_object_get(root, "settings"),
+                       *system = json_object_object_get(root, "system");
+    const char *source =
+        json_object_get_string(json_object_object_get(system, "source"));
+    if (source && json_object_is_type(settings, json_type_array)) {
+      snprintf(cat_source, sizeof cat_source, "%s", source);
+      cat_partial =
+          json_object_get_boolean(json_object_object_get(root, "limited"));
+      for (size_t i = 0; i < json_object_array_length(settings); i++) {
+        struct json_object *r = json_object_array_get_idx(settings, i);
+        const char
+            *name = json_object_get_string(json_object_object_get(r, "name")),
+            *group = json_object_get_string(json_object_object_get(r, "group")),
+            *menu = json_object_get_string(json_object_object_get(r, "source")),
+            *detail =
+                json_object_get_string(json_object_object_get(r, "detail")),
+            *value =
+                json_object_get_string(json_object_object_get(r, "current"));
+        if (!name || !group || !menu || !detail) {
           cat_partial = 1;
           continue;
         }
-        cat_add(*type, name, menu, p);
+        cat_add(!strcmp(group, "other")  ? 'T'
+                : !strcmp(group, "live") ? 'L'
+                                         : 'I',
+                name, menu, detail, value ? value : "Unknown");
       }
     }
-    fclose(f);
   }
+  if (root)
+    json_object_put(root);
   cat_query[0] = 0;
   cat_filter();
+}
+static void probe_start(void) {
+  if (probe_pid)
+    return;
+  probe_pid = fork();
+  if (!probe_pid) {
+    setsid();
+    int fd = open("/dev/null", O_RDWR);
+    if (fd < 0)
+      _exit(127);
+    for (int i = 0; i < 3; i++)
+      dup2(fd, i);
+    for (int i = 3; i < 1024; i++)
+      close(i);
+    execl("/bin/rebit-bios", "rebit-bios", "inspect", "chip", "--gui-confirmed",
+          (char *)0);
+    _exit(127);
+  }
+  if (probe_pid < 0) {
+    probe_pid = 0;
+    strcpy(probe_status, "Could not start the reader.");
+  } else
+    strcpy(probe_status, "Reading twice. Keep power on.");
+}
+static void probe_end(int status) {
+  probe_pid = 0;
+  int code = WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+  strcpy(probe_status,
+         code == 0   ? "Chip read twice. Values from EFI where available."
+         : code == 3 ? "Dump saved. No readable forms. Prior list retained."
+         : code == 4 ? "Desktop only. Portable hardware detected."
+         : code == 6 ? "Chip contents changed. Prior dump kept."
+         : code == 5 ? "Another chip read is in progress."
+                     : "Chip unavailable. Live readings kept.");
+  if (!code) {
+    cat_known_only = 0;
+    cat_load();
+  }
 }
 static void cat_draw(void) {
   int x = wx + 16, w = ww - 32, y = wy + 102;
   char buf[210];
   snprintf(buf, sizeof buf, "%s   /   %d%s", cat_source, cat_hits,
            cat_partial ? " (limit)" : "");
-  fit(x + 4, y + 2, w - 256, buf, mint, 15);
+  if (btab == IMAGE_TAB) {
+    snprintf(buf, sizeof buf, "%s   /   %d of %d known%s", cat_source,
+             cat_known, cat_hits, cat_partial ? " (limit)" : "");
+    fw_button(x + w - 380, y - 2, 126,
+              cat_known_only ? "Show all" : "Known only", 1, cat_known_only);
+  }
+  fit(x + 4, y + 2, w - (btab == IMAGE_TAB ? 390 : 256), buf, mint, 15);
   roundbox(x + w - 245, y - 2, 245, 30, 5, bg);
   text(x + w - 235, y + 1, "Find", 14, dim, 0);
   input_text(x + w - 189, y + 1, 174, cat_query);
@@ -159,7 +164,8 @@ static void cat_draw(void) {
     y = wy + 139;
     roundbox(x, y, w, wh - 237, 6, panel);
     fit(x + 14, y + 8, w - 28, r->name, mint, fw_font());
-    fit(x + 14, y + 38, w - 28, r->menu, dim, 15);
+    snprintf(buf, sizeof buf, "%s   /   %s", r->value, r->menu);
+    fit(x + 14, y + 38, w - 28, buf, mint, 15);
     const char *p = r->info;
     int limit = (w - 40) / 10;
     for (int top = y + 72; *p && top < wy + wh - 126; top += 23) {
@@ -185,8 +191,8 @@ static void cat_draw(void) {
   for (int i = 0; !cat_detail && i < cat_rows() && i + cat_top < cat_hits;
        i++) {
     CatalogRow *r = catalog + results[i + cat_top];
-    if (r->info[0] == 'Q' && strlen(r->info) > 5 && r->info[5] == ' ')
-      snprintf(buf, sizeof buf, "%.5s   /   %s", r->info, r->menu);
+    if (r->kind != 'T')
+      snprintf(buf, sizeof buf, "%s    /    %s", r->value, r->menu);
     else
       snprintf(buf, sizeof buf, "%s", r->menu);
     fw_row(wy + 139 + i * row_height(), i, r->name, buf,
@@ -195,14 +201,13 @@ static void cat_draw(void) {
   if (!cat_hits) {
     fit(x + 8, y + 54, w - 16,
         *cat_query ? "No matches. Press Esc to clear the filter."
-                   : "No records. In Terminal, run one of these commands.",
+                   : "No records available for this view.",
         ink, 16);
     if (!*cat_query) {
-      fit(x + 8, y + 90, w - 16,
-          "rebit-bios inspect image /path/to/firmware.rom", mint, 15);
-      fit(x + 8, y + 118, w - 16,
-          "rebit-bios inspect chip    (desktop only, check risks first)", dim,
+      fit(x + 8, y + 90, w - 16, "Refresh to check your firmware again.", mint,
           15);
+      fit(x + 8, y + 118, w - 16,
+          "Read chip is optional on supported desktops.", dim, 15);
     }
   }
   y = wy + wh - 87;

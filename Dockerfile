@@ -9,3 +9,4 @@ RUN apk add --no-cache ntfs-3g-progs
 RUN apk add --no-cache efibootmgr
 
 RUN apk add --no-cache xz-dev flashrom-dev
+RUN apk add --no-cache json-c-dev

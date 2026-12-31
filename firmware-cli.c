@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #define _GNU_SOURCE
 #include "firmware.h"
+#include "live.h"
 static int confirm(void) {
   char buf[16];
   printf("Firmware change. Type UEFI to confirm: ");
@@ -22,6 +23,8 @@ int main(int argc, char **argv) {
     return puts("Request verified. No restart performed."), 0;
   }
   fw_options();
+  if (argc == 2 && !strcmp(argv[1], "json"))
+    return live_json();
   if (argc == 4 && !strcmp(argv[1], "set")) {
     for (int i = 0; i < option_count; i++) {
       FwOption *o = options_fw + i;
@@ -42,7 +45,8 @@ int main(int argc, char **argv) {
     return puts("Setting or value unavailable."), 1;
   }
   if (argc != 1)
-    return puts("rebit-bios [setup | cancel | set PROVIDER/KEY VALUE]"), 2;
+    return puts("rebit-bios [json | setup | cancel | set PROVIDER/KEY VALUE]"),
+           2;
   unsigned char secure;
   printf("Firmware setup   %s\n", setup < 0 ? "Manual entry"
                                   : setup   ? "Next restart"

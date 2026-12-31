@@ -9,7 +9,7 @@ case ${1:-bios} in
         -drive if=pflash,format=raw,snapshot=on,file=/usr/share/OVMF/OVMF_VARS.fd ;;
     *) echo 'Usage: sh vm.sh [bios|uefi]' >&2; exit 2 ;;
 esac
-set -- rebit-vm "$@" -name ReBit-1.0 -m 256 -nic none -vga std \
+set -- rebit-vm "$@" -name ReBit-1.1 -m 256 -nic none -vga std \
     -device qemu-xhci -drive file=/ReBit.iso,format=raw,if=none,id=stick,readonly=on \
     -device usb-storage,drive=stick,bootindex=1
 if [ -r /dev/kvm ] && [ -w /dev/kvm ]; then

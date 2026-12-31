@@ -63,13 +63,14 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.0   /   Command guide
+ReBit 1.1   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
   diskpart              ReBit interactive disk shell (help for subset)
   chkdsk /dev/PART      Offline filesystem check. Use /f for limited repair
   rebit-bios            Firmware details and UEFI boot entries
+  rebit-bios json       Live firmware values and unknown settings
   rebit-bios inspect    Read BIOS image or request a chip read
   bcdboot bootrec sfc dism   Export commands for Windows Recovery
   mkntfs ntfsresize ntfslabel ntfsclone ntfscp   NTFS tools
@@ -90,7 +91,8 @@ gcc -Os -Wall -Wextra -s disk-cli.c -o "$r/bin/rebit-disk" -lparted -lblkid
 libraries "$r/bin/rebit-disk"
 ln -s rebit-disk "$r/bin/diskpart"
 ln -s rebit-disk "$r/bin/chkdsk"
-gcc -Os -Wall -Wextra -s firmware-cli.c -o "$r/bin/rebit-firmware"
+gcc -Os -Wall -Wextra -s firmware-cli.c -o "$r/bin/rebit-firmware" -ljson-c
+libraries "$r/bin/rebit-firmware"
 gcc -Os -Wall -Wextra -s bios-image.c -llzma -o "$r/bin/rebit-image"
 gcc -Os -Wall -Wextra -s chip-read.c -lflashrom -o "$r/bin/rebit-chip"
 libraries "$r/bin/rebit-image"
@@ -115,7 +117,7 @@ for tool in bcdboot bootrec bootred sfc dism DISM; do
     chmod +x "$r/bin/$tool"
 done
 if [ -f gui.c ]; then
-    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -lvterm -lfreetype -lm -lblkid -lparted
+    gcc -Os -Wall -Wextra -s -I/usr/include/freetype2 gui.c -o "$r/bin/gui" -ljson-c -lvterm -lfreetype -lm -lblkid -lparted
     libraries "$r/bin/gui"
     cp /usr/share/fonts/dejavu/DejaVuSansMono.ttf "$r/etc/mono.ttf"
     cp /usr/share/fonts/dejavu/DejaVuSans.ttf "$r/etc/ui.ttf"

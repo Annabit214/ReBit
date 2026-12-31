@@ -11,16 +11,31 @@ static int report(enum flashrom_log_level level, const char *format,
                   va_list args) {
   return level <= FLASHROM_MSG_WARN ? vfprintf(stderr, format, args) : 0;
 }
-int main(void) {
-  char token[16];
-  fprintf(stderr,
-          "Desktop SPI probe. Even reads may hang unsupported hardware.\n"
-          "Do not use on laptops or systems with shared embedded controllers.\n"
-          "Save work first. The private dump can contain device secrets.\n"
-          "Type READ to request a full chip read: ");
-  if (!isatty(0) || !fgets(token, sizeof token, stdin) ||
-      strcmp(token, "READ\n"))
-    return 2;
+int main(int argc, char **argv) {
+  unsigned chassis = 0;
+  FILE *d = fopen("/sys/class/dmi/id/chassis_type", "r");
+  if (d) {
+    if (fscanf(d, "%u", &chassis) != 1)
+      chassis = 0;
+    fclose(d);
+  }
+  if ((chassis >= 8 && chassis <= 11) || chassis == 14 ||
+      (chassis >= 30 && chassis <= 32)) {
+    fputs("Portable hardware detected. Chip read disabled.\n", stderr);
+    return 4;
+  }
+  if (!(argc == 2 && !strcmp(argv[1], "--gui-confirmed") && !isatty(0))) {
+    char token[16];
+    fprintf(
+        stderr,
+        "Desktop SPI probe. Even reads may hang unsupported hardware.\n"
+        "Do not use on laptops or systems with shared embedded controllers.\n"
+        "Save work first. The private dump can contain device secrets.\n"
+        "Type READ to request a full chip read: ");
+    if (!isatty(0) || !fgets(token, sizeof token, stdin) ||
+        strcmp(token, "READ\n"))
+      return 2;
+  }
   struct flashrom_programmer *prog = NULL;
   struct flashrom_flashctx *chip = NULL;
   int ok = 0;
