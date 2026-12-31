@@ -271,7 +271,7 @@ static void tune_view(int *hit) {
     fit(x + 14, y + 8, w - 350, buf, ink, 18);
     fit(x + 14, y + 40, w - 28,
         xmp ? "Driver profile. An unstable memory profile can prevent startup."
-            : "Manual plan only. Check available RAM profiles in motherboard "
+            : "Manual draft only. Reboot to the MSI USB page or firmware "
               "setup.",
         0xffcd97, 14);
     fit(x + w - 277, y + 10, 145, profiles[xpick], mint, 16);
@@ -279,7 +279,7 @@ static void tune_view(int *hit) {
     fit(x + 14, top + 7, w / 2 - 32,
         driver_curve ? "CPU Fan1   /   Driver PWM"
         : curve_read ? "CPU Fan1   /   Stored PWM draft"
-                     : "CPU Fan1   /   Example draft",
+                     : "CPU Fan1   /   Example only (no reading)",
         mint, 16);
     int gx = x + 50, gw = w / 2 - 80, gy = top + 42, gh = h - 86;
     for (int i = 0; i < 3; i++) {

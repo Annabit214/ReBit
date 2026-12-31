@@ -9,10 +9,10 @@ typedef struct {
   char *name, *menu, *info, *value;
 } CatalogRow;
 static CatalogRow *catalog;
-static int cat_detail, cat_known_only, cat_known;
+static int help_page, cat_detail, cat_known_only, cat_known;
 static int *results, cat_count, cat_hits, cat_pos, cat_top, cat_partial;
 static char cat_query[64], cat_source[64];
-static char preboot_status[96], preboot_summary[160];
+static char preboot_status[96], cat_footer[420];
 static int values_tab(void) { return btab == IMAGE_TAB || btab == PREBOOT_TAB; }
 static int browsing(void) { return values_tab() || btab == TRUNCATED; }
 static int cat_rows(void) { return (wh - 230) / row_height(); }
@@ -123,6 +123,7 @@ static void cat_filter(void) {
   }
 }
 static void cat_enter(void) {
+  help_page = 0;
   if (!cat_hits)
     return;
   int i = results[cat_pos];
@@ -143,8 +144,7 @@ static void cat_enter(void) {
 }
 static const char *cat_hint(CatalogRow *r) {
   if (strcasestr(r->name, "XMP"))
-    return "Memory profile for speed and timings. Inactive selectors can "
-           "coexist. See Tune.";
+    return "Stored selector. Try the MSI A-XMP page in the USB boot menu.";
   if (strcasestr(r->name, "fan"))
     return "Fan control depends on sensor and mode. Voltage and PWM duty are "
            "different.";
@@ -191,7 +191,7 @@ static void cat_load(void) {
   if (!results)
     results = calloc(73728, sizeof *results);
   strcpy(preboot_status, "Reader unavailable");
-  *preboot_summary = 0;
+
   strcpy(cat_source, "Reader unavailable");
   FILE *pipe = popen("/bin/rebit-bios json", "r");
   struct json_object *root = pipe ? json_object_from_fd(fileno(pipe)) : NULL;
@@ -207,16 +207,6 @@ static void cat_load(void) {
           json_object_get_string(json_object_object_get(system, "preboot"));
       snprintf(preboot_status, sizeof preboot_status, "%s",
                state ? state : "No snapshot");
-      int lists =
-          json_object_get_int(json_object_object_get(system, "package_lists"));
-      int forms =
-          json_object_get_int(json_object_object_get(system, "form_packages"));
-      int buffers = json_object_get_int(
-          json_object_object_get(system, "preboot_buffers"));
-      snprintf(preboot_summary, sizeof preboot_summary,
-               "At boot   /   %d package lists   /   %d form packages   /   %d "
-               "buffers   /   Read only",
-               lists, forms, buffers);
       cat_partial =
           json_object_get_boolean(json_object_object_get(root, "limited"));
       for (size_t i = 0; i < json_object_array_length(settings); i++) {
@@ -312,39 +302,8 @@ static void cat_draw(void) {
   text(x + w - 235, y + 1, "Find", 14, dim, 0);
   input_text(x + w - 189, y + 1, 174, cat_query);
   cat_move(0);
-  if (cat_detail && cat_hits) {
-    CatalogRow *r = catalog + results[cat_pos];
-    y = wy + 139;
-    roundbox(x, y, w, wh - 237, 6, panel);
-    fit(x + 14, y + 8, w - 28, r->name, mint, fw_font());
-    snprintf(buf, sizeof buf, "%s   /   %s", r->value, r->menu);
-    fit(x + 14, y + 38, w - 28, buf, mint, 15);
-    fit(x + 14, y + 68, w - 28, cat_hint(r), 0xffcf99, 15);
-    const char *p = r->info;
-    const char *help = strstr(p, "  Help: ");
-    if (help)
-      p = help + 2;
-    int limit = (w - 40) / 10;
-    for (int top = y + 99; *p && top < wy + wh - 126; top += 23) {
-      size_t take = strlen(p);
-      if (take > (size_t)limit) {
-        take = limit;
-        while (take > 0 && (p[take] & 192) == 128)
-          take--;
-        for (size_t k = take; k > take / 2; k--)
-          if (p[k] == ' ') {
-            take = k + 1;
-            break;
-          }
-      }
-      snprintf(buf, sizeof buf, "%.*s", (int)take, p);
-      fit(x + 14, top, w - 28, buf, ink, 15);
-      p += take;
-    }
-    if (*p)
-      fit(x + 14, wy + wh - 118, w - 28,
-          "More in Terminal: rebit-bios json | less", dim, 14);
-  }
+  snprintf(cat_footer, sizeof cat_footer, "%s",
+           btab == IMAGE_TAB ? comparison : "");
   for (int i = 0; !cat_detail && i < cat_rows() && i + cat_top < cat_hits;
        i++) {
     int n = results[i + cat_top], top = wy + 139 + i * row_height(),
@@ -364,7 +323,12 @@ static void cat_draw(void) {
       if (active || hover)
         roundbox(x + 24, top, w - 24, row_height() - 3, 5, 0x21475a);
       box(x + 18, top, 2, row_height(), 0x305068);
-      fit(x + 42, top + 5, w * 64 / 100 - 50, r->name, ink, fw_font());
+      const char *q = question(r->info);
+      if (q && strcasestr(r->name, "XMP")) {
+        snprintf(buf, sizeof buf, "%s    /    %.5s", r->name, q);
+        fit(x + 42, top + 5, w * 64 / 100 - 50, buf, ink, fw_font());
+      } else
+        fit(x + 42, top + 5, w * 64 / 100 - 50, r->name, ink, fw_font());
       fit(x + w * 64 / 100, top + 5, w * 36 / 100 - 42,
           values_tab() ? r->value : "View record",
           strcmp(r->value, "Unknown") ? mint : dim, fw_font());
@@ -398,8 +362,10 @@ static void cat_draw(void) {
   }
   y = wy + wh - 87;
   if (cat_hits && results[cat_pos] < 0) {
-    fit(x + 4, y + 2, w - 264, "Open a group or type to search all records.",
-        dim, 14);
+    CatalogRow *group = catalog + (-1 - results[cat_pos]);
+    snprintf(buf, sizeof buf, "%s    /    %d records", group->menu,
+             group->items);
+    fit(x + 4, y + 2, w - 264, buf, mint, 15);
     fw_button(x + w - 253, y, 90,
               *cat_query || cat_known_only          ? "First"
               : catalog[-1 - results[cat_pos]].open ? "Close"
@@ -408,9 +374,70 @@ static void cat_draw(void) {
   } else if (cat_hits) {
     CatalogRow *r = catalog + results[cat_pos];
     const char *choices = strstr(r->info, "  |  ");
-    fit(x + 4, y + 2, w - 264, choices ? choices + 5 : r->info, ink, 14);
+    const char *help = strstr(r->info, "  Help: ");
+    if (help)
+      help += 8;
+    if (help)
+      snprintf(buf, sizeof buf, "%.*s",
+               choices && choices > help ? (int)(choices - help) : 200, help);
+    else
+      snprintf(buf, sizeof buf, "%s", cat_hint(r));
+    fit(x + 4, y + 2, w - 264, buf, ink, 15);
+    const char *q = question(r->info);
+    snprintf(cat_footer, sizeof cat_footer, "Shift+1   /   %s    %.5s    %s",
+             cat_detail ? "Back" : "Details", q ? q : "",
+             choices ? choices + 5
+             : help  ? cat_hint(r)
+                     : r->info);
     fw_button(x + w - 253, y, 90, cat_detail ? "Back" : "Details", 1, 0);
   }
   fw_button(x + w - 158, y, 74, "Prev", cat_pos > 0, 0);
   fw_button(x + w - 79, y, 79, "Next", cat_pos + 1 < cat_hits, 0);
+}
+
+static int help_active(void) {
+  return !hidden && drives == BIOS && browsing() && cat_detail && cat_hits &&
+         results[cat_pos] >= 0;
+}
+static void full_help(void) {
+  CatalogRow *r = catalog + results[cat_pos];
+  int w = width - 80;
+  box(0, 0, width, height, bg);
+  roundbox(24, 24, width - 48, height - 48, 12, panel);
+  fit(44, 40, w - 175, r->name, mint, 22);
+  fw_button(width - 181, 39, 137, "Back  /  Esc", 1, 0);
+  char linebuf[600];
+  snprintf(linebuf, sizeof linebuf, "%s    /    %s    /    %s", r->menu,
+           r->value, cat_origin(r));
+  fit(44, 87, w, linebuf, ink, 17);
+  fit(44, 124, w, cat_hint(r), 0xffcd97, 15);
+  const char *p = r->info;
+  int rows = (height - 240) / 26, limit = (w - 18) / 11, idx = 0;
+  while (*p) {
+    int len = strlen(p);
+    if (len > limit) {
+      len = limit;
+      while (len > 0 && (p[len] & 192) == 128)
+        len--;
+      for (int i = len; i > len / 2; i--)
+        if (p[i] == ' ') {
+          len = i + 1;
+          break;
+        }
+    }
+    if (idx >= help_page && idx < help_page + rows) {
+      snprintf(linebuf, sizeof linebuf, "%.*s", len, p);
+      fit(44, 172 + (idx - help_page) * 26, w, linebuf, ink, 16);
+    }
+    p += len;
+    idx++;
+  }
+  int last = idx > rows ? idx - rows : 0;
+  if (help_page > last) {
+    help_page = last;
+    full_help();
+    return;
+  }
+  fit(44, height - 67, w,
+      "Shift+1 or Esc to return     /     Up and Down to scroll", dim, 15);
 }

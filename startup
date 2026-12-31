@@ -29,5 +29,6 @@ while read -r file; do
 done < /etc/modules
 if [ -d /sys/firmware/efi/efivars ]; then
     mount -t efivarfs efivarfs /sys/firmware/efi/efivars
+    (umask 077; rebit-firmware origin > /run/boot-origin || rm -f /run/boot-origin)
 fi
 exec /sbin/init

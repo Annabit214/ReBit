@@ -417,6 +417,13 @@ static void image(const Byte *b, unsigned n) {
     i += len - 1;
   }
 }
+#define grub_memcmp memcmp
+#define word u16
+#define pkglen len24
+#include "form-match.h"
+#undef pkglen
+#undef word
+#undef grub_memcmp
 // Each exported HII package list carries its own string IDs. Do not guess
 // adjacency across lists as the offline ROM scanner sometimes has to.
 static int preboot(const Byte *b, unsigned n) {
@@ -442,13 +449,15 @@ static int preboot(const Byte *b, unsigned n) {
     return 0;
   init_names();
   globals();
-  unsigned lists = 0;
+  unsigned lists = 0, xmp_pages = 0, fan_pages = 0;
   while (start < end) {
     if (end - start < 24)
       return 0;
     unsigned size = u32(b + start + 16);
     if (size < 24 || size > end - start)
       return 0;
+    xmp_pages += target_form(b + start, size, &msi_setup, 0x2713);
+    fan_pages += target_form(b + start, size, &msi_setup, 0x28be);
     unsigned limit = start + size;
     const Byte *strings_pkg = NULL;
     for (unsigned j = start + 20; j < limit;) {
@@ -485,8 +494,9 @@ static int preboot(const Byte *b, unsigned n) {
   const char *message[] = {"UEFI snapshot", "No HII protocol",
                            "HII export failed", "HII over 16 MiB",
                            "Not enough firmware memory"};
-  printf("H\t%s\t%u\t%u\t%u\t%u\n", message[snapshot->status], lists, packages,
-         count, snapshot->hii);
+  printf("H\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", message[snapshot->status],
+         lists, packages, count, snapshot->hii, xmp_pages, fan_pages,
+         snapshot->routed);
   msi_supplement();
   return !fflush(stdout) && !ferror(stdout);
 }

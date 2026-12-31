@@ -10,6 +10,41 @@ static int confirm(void) {
   return isatty(0) && fgets(buf, sizeof buf, stdin) && !strcmp(buf, "UEFI\n");
 }
 int main(int argc, char **argv) {
+  if (argc == 2 && !strcmp(argv[1], "origin")) {
+    unsigned char data[16384];
+    uint16_t id;
+    if (isatty(1) || efi_value("BootCurrent", &id, 2) != 2)
+      return 1;
+    char key[12];
+    snprintf(key, sizeof key, "Boot%04X", id);
+    int n = efi_value(key, data, sizeof data);
+    if (n < 8)
+      return 1;
+    return fwrite(&id, 2, 1, stdout) != 1 ||
+           fwrite(data, 1, n, stdout) != (size_t)n;
+  }
+  if (argc == 2 && !strcmp(argv[1], "stats")) {
+    FILE *f = fopen(PREBOOT_INDEX, "r");
+    char line[1600], state[96];
+    unsigned lists, forms, buffers, bytes, xmp = 0, fan = 0, routed = 0;
+    while (f && fgets(line, sizeof line, f)) {
+      if (sscanf(line, "H\t%95[^\t]\t%u\t%u\t%u\t%u\t%u\t%u\t%u", state, &lists,
+                 &forms, &buffers, &bytes, &xmp, &fan, &routed) >= 5) {
+        printf("%s / %u package lists / %u form packages / %u buffers / %u "
+               "bytes / read only\n",
+               state, lists, forms, buffers, bytes);
+        printf("MSI page matches    A-XMP %u    CPU fan %u\nSetup read via HII "
+               "driver    %s\n",
+               xmp, fan, routed & 1 ? "yes" : "no");
+        fclose(f);
+        return 0;
+      }
+    }
+    if (f)
+      fclose(f);
+    puts("No preboot capture. Use UEFI Desktop.");
+    return 1;
+  }
   if (argc == 2 && !strcmp(argv[1], "preboot"))
     return live_json(1);
   int setup = fw_setup_state();
@@ -58,7 +93,7 @@ int main(int argc, char **argv) {
     return !ok;
   }
   if (argc != 1)
-    return puts("rebit-bios [json | preboot | setup | cancel | set "
+    return puts("rebit-bios [json | preboot | stats | setup | cancel | set "
                 "PROVIDER/KEY VALUE ...]"),
            2;
   unsigned char secure;

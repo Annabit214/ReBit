@@ -63,10 +63,10 @@ enum {
   BOOT_LIST,
   ADVANCED,
   TUNE,
-  REVIEW,
   IMAGE_TAB,
   PREBOOT_TAB,
   TRUNCATED,
+  REVIEW,
   SETUP,
   TAB_COUNT
 };
@@ -352,7 +352,8 @@ static void bios_action(int id) {
   if (id >= B_ROW) {
     if (browsing()) {
       cat_move(id - B_ROW - cat_pos);
-      cat_enter();
+      if (results[cat_pos] < 0)
+        cat_enter();
     }
     if (btab == REVIEW)
       review_scroll(id - B_ROW - review_pos);
@@ -495,7 +496,8 @@ static void bios_key(char *buf, int n) {
       bios_key(buf + 3, n - 3);
       return;
     }
-    if (browsing() && n == 1 && (*buf == 13 || (*buf == 27 && cat_detail))) {
+    if (browsing() && n == 1 &&
+        (*buf == 13 || *buf == '!' || (*buf == 27 && cat_detail))) {
       bios_action(B_DETAIL);
       return;
     }

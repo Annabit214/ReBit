@@ -67,7 +67,7 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.3   /   Command guide
+ReBit 1.4   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
@@ -75,6 +75,7 @@ ReBit 1.3   /   Command guide
   chkdsk /dev/PART      Offline filesystem check. Use /f for limited repair
   rebit-bios            Firmware details and UEFI boot entries
   rebit-bios preboot    Firmware snapshot taken by GRUB (JSON)
+  rebit-bios stats      Preboot counts and MSI page detection
   rebit-bios json       Live firmware values and unknown settings
   rebit-bios inspect    Read BIOS image or request a chip read
   bcdboot bootrec sfc dism   Export commands for Windows Recovery

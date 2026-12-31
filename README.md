@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.3 update notes](UPDATE-1.3.md)
+[ReBit 1.4 update notes](UPDATE-1.4.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -29,6 +29,8 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - Primary GPT and simple MBR layouts only. No extended MBR editing or overlapping moves. See [GParted source notes](UPSTREAM.md).
 
 ## BIOS and UEFI
+
+- **UEFI boot menu** offers experimental MSI A-XMP and fan firmware pages. See [preboot editing and restart destinations](FIRMWARE.md#experimental-preboot-editing). Run `rebit-bios stats` to check live matches. Reboot offers a one-time destination picker.
 
 - **Preboot** shows a read-only snapshot taken before Linux starts. Choose the UEFI USB entry and normal Desktop option. Search settings or select **Known only**. Use `rebit-bios preboot | less` to inspect the JSON. Refresh cannot take a new boot snapshot.
 - If the firmware reader stalls, restart and select **Desktop without firmware reader** in GRUB. Legacy BIOS and Text fallback skip the reader. See [capture details and limitations](FIRMWARE.md#uefi-preboot-reader).

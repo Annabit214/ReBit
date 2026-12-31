@@ -324,7 +324,11 @@ static void present(int);
 #include "bios.h"
 #include "desktop.h"
 // clang-format on
+static void button(int, int, int, int, const char *, unsigned);
+#include "reboot.h"
 static int hit(void) {
+  if (help_active())
+    return inside(width - 181, 39, 137, 31) ? B_DETAIL : -1;
   if (bconfirm)
     return bios_hit();
   if (settings)
@@ -334,6 +338,8 @@ static int hit(void) {
   if (menu || prompt)
     return overlay_hit();
   int bx = width / 2, by = height / 2;
+  if (modal == RESTART)
+    return restart_box(0);
   if (modal) {
     if (inside(bx + 64, by + 31, 132, 36))
       return OK;
@@ -442,6 +448,10 @@ static void draw(void) {
       shell();
   }
   drives = active;
+  if (help_active()) {
+    full_help();
+    return;
+  }
   taskbar(hit());
   if (bconfirm)
     bios_prompt();
@@ -451,6 +461,10 @@ static void draw(void) {
     disk_dialog();
   if (menu || prompt)
     file_overlay();
+  if (modal == RESTART) {
+    restart_box(1);
+    return;
+  }
   if (modal) {
     int x = width / 2 - 220, y = height / 2 - 90;
     roundbox(x - 1, y - 1, 442, 182, 14, 0x637e93);
@@ -511,7 +525,7 @@ static void start_shell(void) {
   if (!child) {
     setenv("REBIT_GUI", "1", 1);
     setenv("TERM", "xterm", 1);
-    printf("\033[96mReBit  1.3\033[0m     Live maintenance shell\n\n"
+    printf("\033[96mReBit  1.4\033[0m     Live maintenance shell\n\n"
            "  lsblk         List disks and partitions\n"
            "  rebit-help    Browse commands\n"
            "  rebit-disk --help   Partition manager\n\n"
@@ -530,6 +544,10 @@ static void start_shell(void) {
 }
 static void action(int id) {
   focus = -1;
+  if (modal == RESTART && id >= R_LIST) {
+    restart_action(id);
+    return;
+  }
   if (settings) {
     change_setting(id);
     return;
@@ -614,6 +632,10 @@ static void action(int id) {
     }
     if (modal == CONSOLE)
       running = 0;
+    if (modal == RESTART && !restart_prepare()) {
+      focus = CANCEL;
+      return;
+    }
     if (modal == RESTART || modal == OFF) {
       sync();
       running = modal == OFF ? -1 : -2;
@@ -628,6 +650,8 @@ static void action(int id) {
     else if (id >= BACK)
       file_action(id);
     else if (id >= BOOT && id <= CONSOLE) {
+      if (id == RESTART)
+        restart_open();
       modal = id;
       focus = id >= RESTART ? CANCEL : OK;
     }
@@ -635,6 +659,15 @@ static void action(int id) {
 }
 static void key(char *buf, int n) {
   unsigned c = buf[0];
+  if (help_active()) {
+    if (matches(buf, n, "\033[A"))
+      help_page = help_page > 0 ? help_page - 1 : 0;
+    else if (matches(buf, n, "\033[B"))
+      help_page++;
+    else if (c == 27 || c == 13 || c == '!')
+      cat_detail = 0;
+    return;
+  }
   if (bconfirm) {
     bios_key(buf, n);
     return;
@@ -653,6 +686,25 @@ static void key(char *buf, int n) {
     return;
   }
 
+  if (modal == RESTART) {
+    if (matches(buf, n, "\033[A") || matches(buf, n, "\033[B")) {
+      picked = clamp(picked + (buf[2] == 'A' ? -1 : 1), 0, n_targets - 1);
+      r_top = clamp(r_top, picked - 5, picked);
+      expanded = 1;
+      focus = CANCEL;
+      *restart_error = 0;
+      return;
+    }
+    if (expanded) {
+      if (c == 27 || c == 13)
+        expanded = 0;
+      return;
+    }
+    if (c == ' ') {
+      restart_action(R_LIST);
+      return;
+    }
+  }
   if (modal) {
     if (c == 27)
       action(CANCEL);
@@ -736,8 +788,17 @@ static int pointer(void) {
   static int pressed, right;
   int redraw = 0;
   while (read(mouse, b, packet) == packet) {
-    if (packet == 4 && b[3] && !modal && !menu && !prompt && !dialog &&
-        !bconfirm && !settings && !hidden && inside(wx, wy, ww, wh)) {
+    if (packet == 4 && b[3] && modal == RESTART && expanded) {
+      restart_scroll((int8_t)b[3]);
+      redraw = 1;
+    }
+    if (packet == 4 && b[3] && help_active()) {
+      help_page = clamp(help_page + (int8_t)b[3], 0, 500);
+      redraw = 1;
+    }
+    if (packet == 4 && b[3] && !help_active() && !modal && !menu && !prompt &&
+        !dialog && !bconfirm && !settings && !hidden &&
+        inside(wx, wy, ww, wh)) {
       int delta = (int8_t)b[3] * (drives == TERM ? wheel_lines : 3);
       if (drives == BIOS) {
         if (btab == BOOT_LIST)
@@ -767,15 +828,15 @@ static int pointer(void) {
       savedY = wy = clamp(my - dy, 0, height - 52 - wh);
       redraw = 1;
     }
-    if (!pressed && !modal && !menu && !prompt && !dialog && !bconfirm &&
-        !settings && (left || ((b[0] & 2) && !right))) {
+    if (!help_active() && !pressed && !modal && !menu && !prompt && !dialog &&
+        !bconfirm && !settings && (left || ((b[0] & 2) && !right))) {
       int target = window_at();
       if (target >= 0 && target != drives) {
         raise_app(target);
         redraw = 1;
       }
     }
-    if ((b[0] & 2) && !right && !pressed) {
+    if (!help_active() && (b[0] & 2) && !right && !pressed) {
       menu = 0;
       if (!settings && !modal && !prompt && !bconfirm &&
           (!dialog || dialog == 3)) {
@@ -929,10 +990,10 @@ int main(void) {
       mouse = connect_mouse();
     pid_t finished;
     int status;
-    while ((finished=waitpid(-1, &status, WNOHANG)) > 0) {
-      if(finished==probe_pid){
+    while ((finished = waitpid(-1, &status, WNOHANG)) > 0) {
+      if (finished == probe_pid) {
         probe_end(status);
-        redraw=1;
+        redraw = 1;
       }
     }
   }

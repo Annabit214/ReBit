@@ -160,11 +160,14 @@ static void fw_native(void) {
       "Use the manufacturer's menus for settings the OS cannot change.", ink,
       16);
   fit(x + 18, y + 89, w - 36,
-      "These can include memory profiles, CPU tuning and fan curves.", dim, 16);
+      "Opening setup never transfers manual drafts. Enter and save each change "
+      "there.",
+      dim, 16);
   int msi = strcasestr(maker, "micro-star") || strcasestr(board, "MS-7C51");
   int gigabyte = strcasestr(maker, "gigabyte") != NULL;
   fit(x + 18, y + 129, w - 36,
-      msi ? "MSI    /    Delete for setup. F11 for the UEFI USB entry."
+      msi ? "MSI    /    F11 > UEFI USB > MSI A-XMP or Fan page. Delete for "
+            "full setup."
       : gigabyte
           ? "Manual entry    /    Press Delete during startup."
           : "Manual entry    /    Use your board's setup key during startup.",
@@ -191,8 +194,9 @@ static void fw_native(void) {
 static void bios_draw(void) {
   char review[32];
   snprintf(review, sizeof review, "Review %d", review_count());
-  const char *tabs[] = {"Overview", "Monitor", "Boot",    "Advanced",  "Tune",
-                        review,     "Values",  "Preboot", "Truncated", "Setup"};
+  const char *tabs[] = {"Overview", "Monitor", "Boot",    "Advanced",
+                        "Tune",     "Values",  "Preboot", "Truncated",
+                        review,     "Setup"};
   int w = (ww - 32) / TAB_COUNT;
   if (w < 78) {
     tabs[ADVANCED] = "Board";
@@ -235,24 +239,17 @@ static void bios_draw(void) {
   else if ((btab == TUNE || btab == REVIEW || btab == ADVANCED) && *tune_msg)
     status = tune_msg;
   else if (btab == TUNE)
-    status =
-        driver_curve
-            ? "Choose a point and raise its speed. Stage before reviewing."
-            : "Manual curves are drafts only. Apply requires driver support.";
+    status = driver_curve
+                 ? "Choose a point and raise its speed. Stage before reviewing."
+                 : "Draft only. Enter values in the boot menu fan page or "
+                   "firmware setup.";
   else if (btab == REVIEW)
     status = xmanual || fmanual
                  ? "Remove manual plans to enable driver writes. Use Setup for "
                    "manual changes."
                  : "Check each change. Memory profiles can prevent startup.";
-  else if (btab == IMAGE_TAB && *comparison)
-    status = comparison;
-  else if (btab == PREBOOT_TAB)
-    status = preboot_summary;
   else if (browsing())
-    status =
-        btab == IMAGE_TAB
-            ? "Stored values may be inactive. Type to find. Esc clears."
-            : "Read only. Other records and variable metadata. Esc clears.";
+    status = cat_footer;
   else if (btab == OVERVIEW || btab == MONITOR)
     status = "Left / Right   Switch tabs      Up / Down   Select or scroll";
   else if (btab == ADVANCED && option_count && !fw_pending)

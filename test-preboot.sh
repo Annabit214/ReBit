@@ -31,6 +31,7 @@ echo '11/08/2019' > dmi/bios_date
 } > capture
 "$tmp/decode" --preboot capture > snapshot
 "$tmp/report" preboot > report.json
+"$tmp/report" stats | grep -q "A-XMP 0    CPU fan 0"
 grep -q '"package_lists":1' report.json
 grep -q '"name":"SecureBoot".*"current":"Enabled"' report.json
 if [ -f reference ]; then
