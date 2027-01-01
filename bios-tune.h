@@ -8,9 +8,16 @@ static FwOption *thresholds[4], *xmp, *levels[4];
 static char profiles[16][128], tune_msg[200], xread[128], manual_profile[128];
 static int manual_temp[4], manual_duty[4];
 static int page_mask, guide_waiting, profile_targets;
+static int direct_mask;
+static struct binding routes_fw[2];
+static int direct_review(void) {
+  return !planned && ((xmanual && !fmanual && (direct_mask & 1)) ||
+                      (fmanual && !xmanual && (direct_mask & 2)));
+}
 static int can_guide(void) {
   int wanted = xmanual + 2 * fmanual;
-  return wanted && !planned && !guide_waiting && (page_mask & wanted) == wanted;
+  return wanted && !planned && !guide_waiting &&
+         (direct_review() || (page_mask & wanted) == wanted);
 }
 static void handoff(void) {
   struct guide g = {{'R', 'B', 'G', 1}, 0, fmanual, {0}, {0}};
@@ -23,6 +30,22 @@ static void handoff(void) {
       g.temp[i] = manual_temp[i];
       g.speed[i] = manual_duty[i];
     }
+  if (direct_review()) {
+    struct binding now;
+    if (!direct_map(fmanual ? 2 : 1, &now) ||
+        memcmp(&now, routes_fw + (fmanual ? 1 : 0), sizeof now)) {
+      strcpy(tune_msg, "Route changed. Refresh and review again.");
+      return;
+    }
+    if (submit_next(&g)) {
+      xmanual = fmanual = 0;
+      strcpy(tune_msg,
+             "Queued. Boot ReBit in UEFI and confirm at the console.");
+    } else
+      strcpy(tune_msg,
+             "Not queued. Check ranges, cooling limits and pending requests.");
+    return;
+  }
   if (guide_save(&g)) {
     xmanual = fmanual = 0;
     strcpy(tune_msg,
@@ -169,6 +192,7 @@ static int valid_curve(int *t, int *d) {
 static void tune_load(void) {
   point = xpick = xcount = 0;
   page_mask = guide_pages();
+  direct_mask = direct_map(1, routes_fw) + 2 * direct_map(2, routes_fw + 1);
   profile_targets = 0;
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
@@ -195,6 +219,15 @@ static void tune_load(void) {
     strcpy(profiles[1], "Profile 1");
     strcpy(profiles[2], "Profile 2");
     xcount = 3;
+  }
+  // A direct route must not be inferred from a stale GUI draft.
+  if (!xmp && (direct_mask & 1)) {
+    profile_targets = 1;
+    strcpy(profile_source, "Preboot driver / confirm on restart");
+    strcpy(xread, "Unrecognized");
+    for (int j = 0; j < 3; j++)
+      if (routes_fw[0].before[0] == routes_fw[0].codes[j])
+        strcpy(xread, profiles[j]);
   }
   for (int i = 0; i < xcount; i++)
     if (!strcmp(profiles[i], xread))
@@ -259,6 +292,21 @@ static void tune_load(void) {
             : "Guide only. Enter the points in the firmware monitor to save.");
   }
 
+  if (!driver_curve && (direct_mask & 2)) {
+    struct binding *m = routes_fw + 1;
+    for (int i = 0; i < 4; i++) {
+      temps[i] = m->before[m->offset[2 * i]];
+      duty[i] = m->before[m->offset[2 * i + 1]];
+    }
+    curve_read = valid_curve(temps, duty);
+    strcpy(
+        fan_support,
+        "Preboot driver. Lower thresholds or raise PWM. Confirm on restart.");
+  }
+  if (xmp)
+    direct_mask &= ~1;
+  if (driver_curve)
+    direct_mask &= ~2;
   memcpy(baseline_temp, temps, sizeof temps);
   memcpy(baseline_pwm, duty, sizeof duty);
 }
@@ -317,6 +365,10 @@ static int tune_action(int id) {
       if ((point && n <= temps[point - 1]) ||
           (point < 3 && n >= temps[point + 1]))
         break;
+      if ((direct_mask & 2) &&
+          (n > baseline_temp[point] || n < routes_fw[1].low[point * 2] ||
+           (n - routes_fw[1].low[point * 2]) % routes_fw[1].step[point * 2]))
+        continue;
       if (driver_curve &&
           (n > baseline_temp[point] || temp_choice(point, n) < 0))
         continue;
@@ -328,6 +380,11 @@ static int tune_action(int id) {
     for (int n = duty[point] + step; n >= 1 && n <= 100; n += step) {
       if ((point && n < duty[point - 1]) || (point < 3 && n > duty[point + 1]))
         break;
+      if ((direct_mask & 2) &&
+          (n < baseline_pwm[point] || n > routes_fw[1].high[point * 2 + 1] ||
+           (n - routes_fw[1].low[point * 2 + 1]) %
+               routes_fw[1].step[point * 2 + 1]))
+        continue;
       if (driver_curve &&
           (n < baseline_pwm[point] || percent_choice(point, n) < 0))
         continue;
@@ -338,6 +395,11 @@ static int tune_action(int id) {
     if (!curve_read)
       return 1;
     if (!driver_curve) {
+      if ((direct_mask & 2) && !memcmp(temps, baseline_temp, sizeof temps) &&
+          !memcmp(duty, baseline_pwm, sizeof duty)) {
+        strcpy(tune_msg, "Change a threshold or PWM duty before staging.");
+        return 1;
+      }
       if (guide_waiting)
         return 1;
       fmanual = 1;
@@ -390,8 +452,8 @@ static void tune_view(int *hit) {
       if (!hit) {
         roundbox(x, y, w, bottom - y, 10, panel);
         fit(x + 22, y + 25, w - 44,
-            guide_waiting ? "Guide saved for preboot" : "No changes staged",
-            mint, 21);
+            guide_waiting ? "Pending UEFI request" : "No changes staged", mint,
+            21);
         fit(x + 22, y + 70, w - 44,
             guide_waiting
                 ? "Restart into this USB. Choose Desktop and follow the "
@@ -400,8 +462,8 @@ static void tune_view(int *hit) {
             ink, 16);
         if (guide_waiting)
           fit(x + 22, y + 104, w - 44,
-              "You still need to enter and save the values in firmware.",
-              0xffcd97, 15);
+              "Confirm at boot. Browser guides require manual entry.", 0xffcd97,
+              15);
       }
       BTN(x + 18, bottom - 56, 139, "Memory", B_TAB + MEMORY, 1, 0);
       BTN(x + 167, bottom - 56, 139, "Cooling", B_TAB + COOLING, 1, 0);
@@ -411,7 +473,7 @@ static void tune_view(int *hit) {
     if (!hit) {
       snprintf(
           buf, sizeof buf,
-          "%d driver changes    /    %d manual targets    /    Select a row "
+          "%d driver changes    /    %d reboot targets    /    Select a row "
           "to remove",
           planned, xmanual + fmanual);
       fit(x + 6, y, w - 12, buf, mint, 16);
@@ -429,10 +491,12 @@ static void tune_view(int *hit) {
         label = p->before.name;
         snprintf(buf, sizeof buf, "%s  ->  %s", p->before.value, p->after);
       } else if (xmanual && i == planned) {
-        label = "Manual target   /   Memory profile";
+        label = direct_review() ? "Preboot   /   Memory profile"
+                                : "Manual target   /   Memory profile";
         snprintf(buf, sizeof buf, "%s  ->  %s", xread, manual_profile);
       } else {
-        label = "Manual target   /   CPU fan (C / %)";
+        label = direct_review() ? "Preboot   /   CPU PWM"
+                                : "Manual target   /   CPU fan (C / %)";
         *buf = 0;
         for (int j = 0; j < 4; j++)
           snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%d/%d  ",
@@ -443,14 +507,20 @@ static void tune_view(int *hit) {
     BTN(x, bottom - 32, 97, "Remove", B_REMOVE, count, 0);
     BTN(x + 104, bottom - 32, 94, "Clear all", B_EMPTY, count, 0);
     BTN(x + w - 126, bottom - 32, 126,
-        xmanual || fmanual ? "Save guide" : "Apply", B_APPLY,
-        bios_allowed(B_APPLY), 1);
+        direct_review()      ? "Queue UEFI"
+        : xmanual || fmanual ? "Save guide"
+                             : "Apply",
+        B_APPLY, bios_allowed(B_APPLY), 1);
     if (!hit && review_pos < planned) {
       FwOption *o = &fw_queue[review_pos].before;
       snprintf(buf, sizeof buf, "%s/%s  |  %s -> %s", o->provider, o->key,
                o->value, fw_queue[review_pos].after);
       fit(x + 4, bottom - 64, w - 8, buf, dim, 14);
     }
+    if (!hit && xmanual && fmanual && direct_mask && !planned)
+      fit(x + 4, bottom - 64, w - 8,
+          "Manual guide for both. Queue one change at a time for direct UEFI.",
+          dim, 14);
     if ((xmanual || fmanual) && !planned)
       BTN(x + 206, bottom - 32, 136, "Save targets", B_PLAN_FILE, 1, 0);
     else if (!hit)
@@ -520,7 +590,8 @@ static void tune_view(int *hit) {
     }
     if (!hit && !compact)
       fit(x + 16, y + 120, w - 34,
-          xmp ? "Unstable memory settings can prevent startup."
+          xmp || (direct_mask & 1)
+              ? "Unstable memory settings can prevent startup."
               : "Manual target. Enter the selected profile in firmware after "
                 "reboot.",
           0xffcd97, 15);

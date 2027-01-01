@@ -20,10 +20,15 @@ int main(int argc, char **argv) {
     fw_options();
     return live_json(0);
   }
-  if (argc >= 2 && !strcmp(argv[1], "guide")) {
+  int submit = argc >= 2 && !strcmp(argv[1], "submit");
+  if (submit || (argc >= 2 && !strcmp(argv[1], "guide"))) {
     if (argc == 2) {
       int mask = guide_pages();
-      printf("MSI preboot guide   XMP %s   Fan %s   Pending %s\n",
+      struct binding m;
+      printf("UEFI direct routes / memory %s / CPU PWM %s\n",
+             direct_map(1, &m) ? "available" : "unavailable",
+             direct_map(2, &m) ? "available" : "unavailable");
+      printf("Firmware browser guide   XMP %s   Fan %s   Pending %s\n",
              mask & 1 ? "available" : "unavailable",
              mask & 2 ? "available" : "unavailable",
              guide_pending() ? "yes" : "no");
@@ -31,7 +36,8 @@ int main(int argc, char **argv) {
     }
     if ((argc != 3 && argc != 11) || strlen(argv[2]) != 1 ||
         !strchr("-012", *argv[2]))
-      return puts("rebit-bios guide -|0|1|2 [C1 PWM1 C2 PWM2 C3 PWM3 C4 PWM4]"),
+      return puts("rebit-bios guide|submit -|0|1|2 [C1 PWM1 C2 PWM2 C3 PWM3 C4 "
+                  "PWM4]"),
              2;
     struct guide g = {{'R', 'B', 'G', 1},
                       *argv[2] == '-' ? 0 : *argv[2] - '0' + 1,
@@ -46,11 +52,20 @@ int main(int argc, char **argv) {
       (i % 2 ? g.temp : g.speed)[(i - 3) / 2] = atoi(argv[i]);
     }
     int wanted = !!g.profile + 2 * g.fan;
-    if (!guide_valid(&g) || (guide_pages() & wanted) != wanted ||
+    struct binding m;
+    uint8_t block[8];
+    if (!guide_valid(&g) ||
+        (submit ? (!direct_map(wanted, &m) || !prepare_block(&m, &g, block))
+                : (guide_pages() & wanted) != wanted) ||
         guide_pending())
       return puts("No compatible pages, invalid plan or pending guide."), 1;
-    puts("Save a one-time EFI reminder. You must enter and save the values in "
-         "setup.");
+    if (submit)
+      puts(
+          "Queue a firmware write. Confirm again during next ReBit UEFI boot.");
+    else
+      puts(
+          "Save a one-time EFI reminder. You must enter and save the values in "
+          "setup.");
     if (g.profile)
       printf("XMP %s\n", g.profile == 1   ? "Disabled"
                          : g.profile == 2 ? "Profile 1"
@@ -60,6 +75,9 @@ int main(int argc, char **argv) {
         printf("P%d  %u C  %u%%\n", i + 1, g.temp[i], g.speed[i]);
     if (!confirm())
       return 2;
+    if (submit)
+      return submit_next(&g) ? (puts("Queued. Boot this USB in UEFI mode."), 0)
+                             : (puts("Queue failed."), 1);
     if (!guide_save(&g))
       return puts("Guide not verified."), 1;
     return puts("Guide saved. Boot this ReBit USB in UEFI mode."), 0;
@@ -91,6 +109,10 @@ int main(int argc, char **argv) {
                "driver    %s\n",
                xmp, fan, routed & 1 ? "yes" : "no");
         fw_options();
+        struct binding m;
+        printf("UEFI direct routes / memory %s / CPU PWM %s\n",
+               direct_map(1, &m) ? "available" : "unavailable",
+               direct_map(2, &m) ? "available" : "unavailable");
         int profiles = 0, writable = 0, points = 0, point_writes = 0;
         for (int j = 0; j < option_count; j++) {
           FwOption *o = options_fw + j;

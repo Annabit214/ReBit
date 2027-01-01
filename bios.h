@@ -696,7 +696,8 @@ static void bios_prompt(void) {
   else if (bconfirm == B_TIMEOUT)
     snprintf(buf, sizeof buf, "Set boot wait to %d seconds?", timeout_edit);
   else if (bconfirm == B_APPLY && (xmanual || fmanual))
-    strcpy(buf, "Save a one-time EFI guide for next boot?");
+    strcpy(buf, direct_review() ? "Queue firmware write for next UEFI boot?"
+                                : "Save a one-time EFI guide for next boot?");
   else if (bconfirm == B_APPLY)
     snprintf(buf, sizeof buf, "Apply %d changes? No rollback.", planned);
   else if (bconfirm == B_ORDER)
@@ -709,7 +710,8 @@ static void bios_prompt(void) {
   fit(x + 20, y + 10, 436, buf, ink, 18);
   text(x + 20, y + 44,
        bconfirm == B_APPLY && (xmanual || fmanual)
-           ? "Manual entry and save required. Type UEFI."
+           ? direct_review() ? "Type UEFI. Confirm again before the write."
+                             : "Manual entry and save required. Type UEFI."
        : bconfirm == B_CHIP
            ? "Save work. Avoid laptops. Type READ for two reads."
            : "Writes firmware settings. Type UEFI to confirm.",
@@ -718,8 +720,9 @@ static void bios_prompt(void) {
   input_text(x + 29, y + 82, 405, btoken);
   d_button(x + 228, y + 130, 100, "Cancel", ink, 1);
   d_button(x + 338, y + 130, 116,
-           bconfirm == B_APPLY && (xmanual || fmanual) ? "Save guide"
-           : bconfirm == B_CHIP                        ? "Read chip"
-                                                       : "Apply",
+           bconfirm == B_APPLY && (xmanual || fmanual)
+               ? direct_review() ? "Queue UEFI" : "Save guide"
+           : bconfirm == B_CHIP ? "Read chip"
+                                : "Apply",
            mint, !strcmp(btoken, bconfirm == B_CHIP ? "READ" : "UEFI"));
 }

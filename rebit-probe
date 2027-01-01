@@ -151,7 +151,7 @@ if [ "$mode" = report ]; then
     fi
     echo 'ReBit probe 1'
     echo "# System $identity"
-    echo '# ReBit 1.9    /    Read-only firmware snapshot'
+    echo '# ReBit 1.10    /    Read-only firmware snapshot'
     if [ -n "$targets" ]; then echo "$targets"; fi
     mode=summary
     report | sed 's/^/# /'

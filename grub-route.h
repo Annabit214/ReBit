@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Read a matching driver's buffer using EFI_HII_CONFIG_ROUTING_PROTOCOL.
-// No ExportConfig sweep or RouteConfig calls. Only known setup buffers.
+// Only verified dedicated tuning blocks are eligible for RouteConfig.
 #define EFI_CALL __attribute__((ms_abi))
 struct routing {
   size_t(EFI_CALL *extract)(struct routing *, uint16_t *, uint16_t **,
                             uint16_t **);
+  void *export_config;
+  size_t(EFI_CALL *route)(struct routing *, uint16_t *, uint16_t **);
 };
 struct boot_services {
   uint64_t header[3];
@@ -110,12 +112,9 @@ static int nibble(unsigned c) {
   c |= 32;
   return c >= 'a' && c <= 'f' ? (int)c - 'a' + 10 : -1;
 }
-static int extract(struct routing *router, const struct route *r, unsigned i,
-                   char *out) {
-  if (!router || !router->extract || r->seen != 1 || !r->size ||
-      r->size > 16384)
-    return 0;
-  uint16_t request[800], *p = literal(request, "GUID=");
+static uint16_t *route_header(uint16_t *request, const struct route *r,
+                              unsigned i) {
+  uint16_t *p = literal(request, "GUID=");
   const uint8_t *g = (const uint8_t *)&rb_keys[i].guid;
   for (unsigned k = 0; k < 16; k++)
     p = encode(p, g[k], 2);
@@ -128,6 +127,14 @@ static int extract(struct routing *router, const struct route *r, unsigned i,
   p = literal(p, "&OFFSET=0&WIDTH=");
   p = encode(p, r->size, 4);
   *p = 0;
+  return p;
+}
+static int extract(struct routing *router, const struct route *r, unsigned i,
+                   char *out) {
+  if (!router || !router->extract || r->seen != 1 || !r->size ||
+      r->size > 16384)
+    return 0;
+  uint16_t request[800], *p = route_header(request, r, i);
   uint16_t *result = NULL, *progress = NULL;
   size_t code = router->extract(router, request, &progress, &result);
   int ok = 0;

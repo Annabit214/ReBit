@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "guide.h"
+#include "route-plan.h"
+#include "route-match.h"
+#include "grub-submit.h"
 extern int grub_efi_set_variable(const char *, const struct rb_guid *, void *,
                                  size_t);
 static void *guide_command;
@@ -16,7 +19,21 @@ static int show_guide(void *cmd, int argc, char **argv) {
   void *data = NULL;
   if (grub_efi_get_variable(GUIDE_NAME, &guid, &n, &data) || !data)
     return 0;
-  struct guide g = {0};
+  if (n == sizeof(struct submission)) {
+    struct submission sub;
+    grub_memmove(&sub, data, n);
+    grub_free(data);
+    if (grub_efi_set_variable(GUIDE_NAME, &guid, NULL, 0)) {
+      grub_printf("Cannot clear request. No changes.\n");
+      return 0;
+    }
+    review_submission(&sub);
+    return 0;
+  }
+  struct page_guide request = {0};
+  if (n == sizeof request)
+    grub_memmove(&request, data, n);
+  struct guide g = request.goal;
   if (n == sizeof g)
     grub_memmove(&g, data, n);
   grub_free(data);
@@ -31,9 +48,9 @@ static int show_guide(void *cmd, int argc, char **argv) {
       continue;
     grub_printf("\nReBit  /  Reviewed targets    (manual entry required)\n");
     if (!i)
-      grub_printf("A-XMP   %s\n", g.profile == 1   ? "Disabled"
-                                  : g.profile == 2 ? "Profile 1"
-                                                   : "Profile 2");
+      grub_printf("Memory profile   %s\n", g.profile == 1   ? "Disabled"
+                                           : g.profile == 2 ? "Profile 1"
+                                                            : "Profile 2");
     else
       for (unsigned k = 0; k < 4; k++)
         grub_printf("CPU Fan1  P%u    %u C    %u%% PWM\n", k + 1,
@@ -44,7 +61,13 @@ static int show_guide(void *cmd, int argc, char **argv) {
     int key = grub_getkey();
     if (key == 13 || key == 10) {
       char *page = i ? "fan" : "xmp";
-      open_form(NULL, 1, &page);
+      struct page_ref *ref = &request.pages[i];
+      if (ref->question && ref->form && ref->opcode == (i ? 7 : 5)) {
+        struct rb_guid set;
+        grub_memmove(&set, ref->guid, 16);
+        display_form(set, ref->form, ref->question, ref->opcode);
+      } else
+        open_form(NULL, 1, &page);
     }
   }
   return 0;

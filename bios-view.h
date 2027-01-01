@@ -279,7 +279,9 @@ static void bios_draw(void) {
             : "Use the firmware monitor to verify fan speed after changes.";
   else if (btab == REVIEW)
     status = guide_waiting
-                 ? "Guide saved. Restart to this USB and choose Desktop."
+                 ? "Request queued. Restart to this USB and choose Desktop."
+             : direct_review()
+                 ? "Confirm in ReBit on restart. Check setup after a cold boot."
              : xmanual || fmanual ? "Save targets to USB. Enter values in "
                                     "setup, then compare in Reports."
                                   : "Check each change before applying.";

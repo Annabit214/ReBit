@@ -462,6 +462,9 @@ static void image(const Byte *b, unsigned n) {
 #include "form-match.h"
 #define grub_memmove memmove
 #include "discovered.h"
+#include "guide.h"
+#include "route-plan.h"
+#include "route-match.h"
 #undef grub_memmove
 #undef pkglen
 #undef word
@@ -540,6 +543,15 @@ static int preboot(const Byte *b, unsigned n) {
   printf("H\t%s\t%u\t%u\t%u\t%u\t%u\t%u\t%u\n", message[snapshot->status],
          lists, packages, count, snapshot->hii, xmp_pages, fan_pages,
          snapshot->routed);
+  for (unsigned kind = 1; kind <= 2; kind++) {
+    struct binding m = {0};
+    if (!find_binding(snapshot, kind, &m))
+      continue;
+    printf("HMAP\t");
+    for (unsigned j = 0; j < sizeof m; j++)
+      printf("%02X", ((uint8_t *)&m)[j]);
+    putchar('\n');
+  }
   msi_supplement();
   return !fflush(stdout) && !ferror(stdout);
 }

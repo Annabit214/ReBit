@@ -12,7 +12,7 @@ static const struct rb_guid browser_guid = {
     {0x92, 0x98, 0x53, 0xc1, 0x36, 0x98, 0x22, 0x58}};
 #include "form-match.h"
 static void *locate_form(struct hii_database *db, const struct rb_guid *guid,
-                         unsigned form) {
+                         unsigned form, unsigned question, unsigned opcode) {
   void *handles[256], *chosen = NULL;
   size_t bytes = sizeof handles, budget = RB_MAX_HII;
   if (!db || !db->list || !db->export_lists ||
@@ -31,7 +31,7 @@ static void *locate_form(struct hii_database *db, const struct rb_guid *guid,
       return NULL;
     size_t len = n;
     int ok = !db->export_lists(db, handles[i], &len, buf) && len == n;
-    int found = ok && target_form(buf, len, guid, form);
+    int found = ok && matching_form(buf, len, guid, form, question, opcode);
     grub_free(buf);
     if (!ok || (found && chosen))
       return NULL;
@@ -46,15 +46,11 @@ extern void *grub_register_command_prio(const char *, rb_command, const char *,
                                         const char *, int);
 extern void grub_unregister_command(void *);
 static void *forms_command;
-static int open_form(void *cmd, int argc, char **argv) {
-  (void)cmd;
-  if (argc != 1)
-    return 0;
-  unsigned form = *argv[0] == 'x' ? 0x2713 : *argv[0] == 'f' ? 0x28be : 1;
-  struct rb_guid guid = form == 1 ? rb_keys[5].guid : msi_setup;
+static int display_form(struct rb_guid guid, unsigned form, unsigned question,
+                        unsigned opcode) {
   struct browser2 *browser = grub_efi_locate_protocol(&browser_guid, NULL);
-  void *handle =
-      locate_form(grub_efi_locate_protocol(&hii_guid, NULL), &guid, form);
+  void *handle = locate_form(grub_efi_locate_protocol(&hii_guid, NULL), &guid,
+                             form, question, opcode);
   if (!handle || !browser || !browser->send)
     grub_printf("No unique published page or firmware browser. Use normal BIOS "
                 "setup.\n");
@@ -76,4 +72,12 @@ static int open_form(void *cmd, int argc, char **argv) {
   grub_printf("Press a key to return.\n");
   grub_getkey();
   return 0;
+}
+static int open_form(void *cmd, int argc, char **argv) {
+  (void)cmd;
+  if (argc != 1)
+    return 0;
+  unsigned form = *argv[0] == 'x' ? 0x2713 : *argv[0] == 'f' ? 0x28be : 1;
+  struct rb_guid guid = form == 1 ? rb_keys[5].guid : msi_setup;
+  return display_form(guid, form, 0, 0);
 }

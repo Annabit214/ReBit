@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.9 update notes](UPDATE-1.9.md)
+[ReBit 1.10 update notes](UPDATE-1.10.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -30,7 +30,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 ## BIOS and UEFI
 
-- Stage a manual memory profile or CPU PWM curve. **Review → Save targets** exports a baseline and the requested settings to a separate writable drive. Firmware changes still require manual entry on boards without driver support. After reboot, open **Reports → Compare file** and select `ReBit-targets.txt`. See [tuning and review](FIRMWARE.md#tuning-and-review).
+- Stage a manual memory profile or CPU PWM curve. **Review → Save targets** exports a baseline and the requested settings to a separate writable drive. Run `rebit-bios submit` to check for a compatible preboot driver. **Review → Queue UEFI** requests one change with a second confirmation before Linux boots. After reboot, open **Reports → Compare file** and select `ReBit-targets.txt`. See [tuning and review](FIRMWARE.md#tuning-and-review).
 
 - Open **BIOS → Reports** to run the probe. Save a report before changing settings. After rebooting ReBit, choose **Compare file** and open the first report. **Save report** now includes the differences. See [comparing two boots](FIRMWARE.md#comparing-two-boots).
 
@@ -52,7 +52,7 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - **Home** shows the board, firmware version and date, processor, usable memory, boot mode, Secure Boot and TPM detection. Firmware-provided values may be missing. Use the cog for large or standard text. Left and Right switch sections.
 - **Sensors** reads available temperatures and fan speeds every three seconds while focused. Use the mouse wheel or Up and Down to scroll. Numbered channels retain their sensor numbers when the board gives no location.
 - **Boot options** lists ordered entries, the current boot and any one-time selection. Move an entry up or down and choose **Apply order**. **Reset order** discards staged changes. **Boot next** schedules a single boot. **Clear next** removes the override. **Set wait** changes the UEFI boot manager timeout to 0–60 seconds on supported firmware. This is separate from the GRUB menu timeout.
-- **Memory** and **Cooling** show XMP and CPU Fan1 controls when available. **Review → Apply** submits supported driver changes immediately after confirmation. Writes can partially succeed. **Review → Save guide** carries targets into the next normal ReBit UEFI startup on matching MSI firmware. Enter and save the values yourself in firmware. See [requirements](FIRMWARE.md#tuning-and-review).
+- **Memory** and **Cooling** show XMP and CPU Fan1 controls when available. **Review → Apply** submits supported driver changes immediately after confirmation. Writes can partially succeed. **Review → Save guide** carries targets into the next normal ReBit UEFI startup on firmware with a recognizable live page. Enter and save the values yourself in firmware. See [requirements](FIRMWARE.md#tuning-and-review).
 - **Board controls** lists options exposed through Linux firmware attributes. Select a row and use Previous or Next to preview an available value. Choose Stage, then Review and Apply. Type UEFI to confirm. Unsupported types, restricted options and settings with detected dependencies remain read-only. When the driver is unavailable, shortcuts open stored readings, preboot data and Setup.
 - **Setup** requests entry into the motherboard's own menus on the next restart if supported. Type `UEFI` to confirm. Save work, then use Reboot. Some boards open a picker first. Select **EFI Firmware Setup** if offered. You can cancel the request before restarting. If unavailable, press the board's setup key at power-on. On the Gigabyte B550 Gaming X V2 this is Delete.
 - Firmware changes can affect boot and disk unlock. Keep recovery keys available. ReBit checks settings again before writing and reads the result back. Firmware may reject changes or require a restart. Inspect the native menus before retrying an unverified change.

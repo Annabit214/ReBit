@@ -5,8 +5,8 @@ static const struct rb_guid msi_setup = {
     0xc00d,
     0x4158,
     {0x87, 0xff, 0xf0, 0x4d, 0x63, 0x96, 0xa9, 0x15}};
-static int target_form(const uint8_t *p, size_t n, const struct rb_guid *guid,
-                       unsigned form) {
+static int matching_form(const uint8_t *p, size_t n, const struct rb_guid *guid,
+                         unsigned form, unsigned question, unsigned opcode) {
   if (n < 24 || p[19] || pkglen(p + 16) != n)
     return 0;
   int found = 0;
@@ -31,7 +31,13 @@ static int target_form(const uint8_t *p, size_t n, const struct rb_guid *guid,
         }
         if (*q == 1)
           inside_form = match && len >= 6 && word(q + 2) == form;
-        if (inside_form && len >= 13) {
+        if (inside_form && question && len >= 14 && *q == opcode &&
+            word(q + 6) == question) {
+          if (found)
+            return 0;
+          found = 1;
+        }
+        if (!question && inside_form && len >= 13) {
           unsigned id = word(q + 6);
           if ((form == 1 && *q == 5 && id == 2) ||
               (form == 0x28be && *q == 7 && id == 0x28cb) ||
@@ -45,4 +51,9 @@ static int target_form(const uint8_t *p, size_t n, const struct rb_guid *guid,
     pos += size;
   }
   return found;
+}
+
+static inline int target_form(const uint8_t *p, size_t n,
+                              const struct rb_guid *guid, unsigned form) {
+  return matching_form(p, n, guid, form, 0, 0);
 }
