@@ -33,6 +33,11 @@ int main(void) {
   g.speed[1] = 200;
   assert(!guide_save(&g));
   g.speed[1] = 60;
+  g.temp[0] = 0;
+  assert(guide_valid(&g));
+  g.temp[0] = 5;
+  assert(!guide_valid(&g));
+  g.temp[0] = 0;
   assert(guide_save(&g) && guide_pending() && !guide_save(&g));
   assert(!system("rm -r firmware class preboot") && !chdir("/") && !rmdir(dir));
   puts("Guide checks passed");

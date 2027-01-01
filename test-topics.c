@@ -20,8 +20,12 @@ int main(void) {
   assert(record_topic("CPU", "Main", "Q1122  /  Menu link  /  0") ==
          TOPICS - 8);
   assert(topic_for("Export settings", "Main") != topic_for("EXPO", "Main"));
-  assert(!memory_topic(topic_for("Disk Memory Type:", "RAM Disk HII Main Screen")));
+  assert(!memory_topic(
+      topic_for("Disk Memory Type:", "RAM Disk HII Main Screen")));
   assert(memory_topic(topic_for("tRFC", "Tweaker")));
+  assert(memory_topic(topic_for("TwrwrScL Ctrl", "Overclocking")));
+  assert(memory_topic(topic_for("Trp", "Overclocking")));
+  assert(!memory_topic(topic_for("Trace", "Processor")));
   int count[TOPICS] = {0};
   char b[2800];
   while (fgets(b, sizeof b, stdin)) {

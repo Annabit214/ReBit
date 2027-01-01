@@ -95,6 +95,22 @@ static char *probe_command(int before) {
   if (pid == 0) {
     if (dup2(p[1], 1) < 0 || (before >= 0 && dup2(before, 0) < 0))
       _exit(126);
+    if (before == -3) {
+      char points[8][12];
+      char *args[14] = {"rebit-bios", "probe", "plan",
+                        !xmanual                               ? "-"
+                        : !strcmp(manual_profile, "Disabled")  ? "0"
+                        : !strcmp(manual_profile, "Profile 1") ? "1"
+                                                               : "2"};
+      if (fmanual)
+        for (int i = 0; i < 8; i++) {
+          snprintf(points[i], sizeof points[i], "%d",
+                   i % 2 ? manual_duty[i / 2] : manual_temp[i / 2]);
+          args[i + 4] = points[i];
+        }
+      execv("/bin/rebit-bios", args);
+      _exit(127);
+    }
     if (before == -2) {
       execl("/bin/rebit-bios", "rebit-bios", "inventory", "all", (char *)NULL);
       _exit(127);

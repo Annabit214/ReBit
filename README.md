@@ -2,7 +2,7 @@
 
 A small x86-64 live Linux system for offline maintenance. Boot from USB to a mouse-driven desktop with a windowed BusyBox root shell, a file manager, a text editor, a firmware dashboard, Disk Management and power controls.
 
-[ReBit 1.8 update notes](UPDATE-1.8.md)
+[ReBit 1.9 update notes](UPDATE-1.9.md)
 
 ![ReBit resize and move preview in QEMU](resize.png)
 
@@ -30,6 +30,8 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 
 ## BIOS and UEFI
 
+- Stage a manual memory profile or CPU PWM curve. **Review → Save targets** exports a baseline and the requested settings to a separate writable drive. Firmware changes still require manual entry on boards without driver support. After reboot, open **Reports → Compare file** and select `ReBit-targets.txt`. See [tuning and review](FIRMWARE.md#tuning-and-review).
+
 - Open **BIOS → Reports** to run the probe. Save a report before changing settings. After rebooting ReBit, choose **Compare file** and open the first report. **Save report** now includes the differences. See [comparing two boots](FIRMWARE.md#comparing-two-boots).
 
 - **Reports → Save inventory** exports a tab-separated list of all catalog rows to `ReBit-inventory.txt`. Use a separate writable drive. This file omits the current values and raw firmware bytes. Review firmware labels for identifying information before sharing. Use **Save report** for a comparable snapshot.
@@ -45,9 +47,6 @@ A small x86-64 live Linux system for offline maintenance. Boot from USB to a mou
 - If the firmware reader stalls, restart and select **Desktop without firmware reader** in GRUB. Legacy BIOS and Text fallback skip the reader. See [capture details and limitations](FIRMWARE.md#uefi-preboot-reader).
 
 - Open a menu with a click or Enter. Select an indented setting for help. Type to search across groups. Esc returns to the list or clears the search. Other records counts records, including metadata and duplicates.
-- **Reports → Save inventory** exports a tab-separated list of all catalog rows to `ReBit-inventory.txt`. Use a separate writable drive. This file omits the current values and raw firmware bytes. Review firmware labels for identifying information before sharing. Use **Save report** for a comparable snapshot.
-- Run `rebit-bios inventory` for counts. Add `stored`, `other`, `preboot`, `missing` or `all` for lists, for example `rebit-bios inventory missing | less`. Missing includes Other records, uncategorized settings and entries without a reading. Menu links, actions and metadata can legitimately have no value.
-- **Memory** shows separate Preboot and Stored counts. Click either to browse profiles, timings and fabric settings. Type `#memory` in either tab for the same filter.
 - **Stored values** runs `rebit-bios json` automatically on open and refresh. Search the current PC's readings and use **Known only** to hide missing values. **Read chip** runs an optional desktop flash read after confirmation. Save work first. Avoid laptops and shared flash controllers. **Other records** lists other records and live metadata. Both views are read-only. See [inspection commands, chip-read precautions and optional MSI reference](FIRMWARE.md#read-only-image-inspection).
 
 - **Home** shows the board, firmware version and date, processor, usable memory, boot mode, Secure Boot and TPM detection. Firmware-provided values may be missing. Use the cog for large or standard text. Left and Right switch sections.

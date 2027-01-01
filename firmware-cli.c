@@ -17,6 +17,7 @@ int main(int argc, char **argv) {
       puts("rebit-bios inventory [summary|other|stored|preboot|missing|all]");
       return 2;
     }
+    fw_options();
     return live_json(0);
   }
   if (argc >= 2 && !strcmp(argv[1], "guide")) {
@@ -89,6 +90,23 @@ int main(int argc, char **argv) {
         printf("MSI page matches    A-XMP %u    CPU fan %u\nSetup read via HII "
                "driver    %s\n",
                xmp, fan, routed & 1 ? "yes" : "no");
+        fw_options();
+        int profiles = 0, writable = 0, points = 0, point_writes = 0;
+        for (int j = 0; j < option_count; j++) {
+          FwOption *o = options_fw + j;
+          if (profile_label(o->name)) {
+            profiles++;
+            writable += o->editable;
+          }
+          if (fan_slot(o->name)) {
+            points++;
+            point_writes += o->editable;
+          }
+        }
+        printf("Linux driver fields / profiles %d of %d writable / CPU fan %d "
+               "of %d writable%s\n",
+               writable, profiles, point_writes, points,
+               fw_overflow ? " (partial)" : "");
         fclose(f);
         return 0;
       }

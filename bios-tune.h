@@ -7,7 +7,7 @@ static int baseline_temp[4], temps[4], duty[4], baseline_pwm[4], driver_curve,
 static FwOption *thresholds[4], *xmp, *levels[4];
 static char profiles[16][128], tune_msg[200], xread[128], manual_profile[128];
 static int manual_temp[4], manual_duty[4];
-static int page_mask, guide_waiting;
+static int page_mask, guide_waiting, profile_targets;
 static int can_guide(void) {
   int wanted = xmanual + 2 * fmanual;
   return wanted && !planned && !guide_waiting && (page_mask & wanted) == wanted;
@@ -31,15 +31,16 @@ static void handoff(void) {
     strcpy(tune_msg, "Guide could not be verified. Check rebit-bios guide.");
 }
 static int review_count(void) { return planned + xmanual + fmanual; }
-static FwOption *unique_option(const char *name) {
+static FwOption *unique_option(int slot) {
   FwOption *found = NULL;
   for (int i = 0; i < option_count; i++)
-    if (!strcasecmp(options_fw[i].name, name)) {
+    if (slot ? fan_slot(options_fw[i].name) == slot
+             : profile_label(options_fw[i].name)) {
       if (found)
         return NULL;
       found = options_fw + i;
     }
-  return found;
+  return fw_overflow ? NULL : found;
 }
 static int choice_index(FwOption *o, const char *want) {
   char v[128];
@@ -113,7 +114,8 @@ static const char *profile_reading(void) {
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
     if (r->kind != 'P' ||
-        !(strcasestr(r->name, "xmp") || strcasestr(r->name, "expo") ||
+        !(profile_label(r->name) || strcasestr(r->name, "xmp") ||
+          strcasestr(r->name, "expo") ||
           strcasestr(r->name, "memory profile") ||
           strcasestr(r->name, "d.o.c.p")) ||
         (!strstr(r->info, "  /  Choice  /  ") &&
@@ -159,21 +161,29 @@ static int percent_choice(int i, int n) {
 }
 static int valid_curve(int *t, int *d) {
   for (int i = 0; i < 4; i++)
-    if (t[i] < 10 || t[i] > 95 || d[i] < 1 || d[i] > 100 ||
-        (i && (t[i] <= t[i - 1] || d[i] < d[i - 1])))
+    if ((t[i] < 10 && (i || t[i] != 0)) || t[i] > 95 || d[i] < 1 ||
+        d[i] > 100 || (i && (t[i] <= t[i - 1] || d[i] < d[i - 1])))
       return 0;
   return 1;
 }
 static void tune_load(void) {
   point = xpick = xcount = 0;
   page_mask = guide_pages();
+  profile_targets = 0;
+  for (int i = 0; i < cat_count; i++) {
+    CatalogRow *r = catalog + i;
+    if (r->kind == 'P' && profile_label(r->name) &&
+        !strstr(r->info, "MSI reference map") &&
+        strstr(r->info, "  |  Disabled  |  Profile 1  |  Profile 2"))
+      profile_targets = 1;
+  }
   guide_waiting = guide_pending();
-  FwOption *a = unique_option("A-XMP"), *b = unique_option("XMP");
-  xmp = a && b ? NULL : a ? a : b;
+  xmp = unique_option(0);
   memory_info();
   const char *v = xmp ? xmp->value : profile_reading();
   if (xmp)
-    strcpy(profile_source, "Board driver");
+    snprintf(profile_source, sizeof profile_source, "Board driver   /   %.65s",
+             xmp->name);
   snprintf(xread, sizeof xread, "%s", v ? v : "Unknown / multiple");
   if (xmp && xmp->editable)
     while (xcount < 16 && fw_choice(xmp, xcount, profiles[xcount]))
@@ -193,10 +203,10 @@ static void tune_load(void) {
   for (int i = 0; i < 4; i++) {
     char name[80], check[32];
     snprintf(name, sizeof name, "CPU Fan1 level %d Temperature", i + 1);
-    FwOption *t = thresholds[i] = unique_option(name);
+    FwOption *t = thresholds[i] = unique_option(i * 2 + 1);
     const char *tv = snapshot_value(name);
     snprintf(name, sizeof name, "CPU Fan1 level %d Fan Speed", i + 1);
-    FwOption *d = levels[i] = unique_option(name);
+    FwOption *d = levels[i] = unique_option(i * 2 + 2);
     const char *dv = snapshot_value(name);
     if (!t || !d || !d->editable || strcmp(t->provider, d->provider) ||
         (i && (!levels[0] || strcmp(d->provider, levels[0]->provider))))
@@ -221,6 +231,12 @@ static void tune_load(void) {
     } else
       curve_read = 0;
   }
+  // Never combine a partial driver curve with a separate snapshot.
+  if (!driver_curve) {
+    for (int i = 0; i < 4; i++)
+      if (thresholds[i] || levels[i])
+        curve_read = 0;
+  }
   if (!curve_read || !valid_curve(temps, duty))
     driver_curve = curve_read = 0;
   if (!driver_curve) {
@@ -239,7 +255,7 @@ static void tune_load(void) {
         : !curve_read
             ? "Incomplete or invalid PWM points. Run rebit-bios probe."
         : !(page_mask & 2)
-            ? "Stored PWM only. No compatible firmware page or driver."
+            ? "Save targets in Review. Enter the points manually in firmware."
             : "Guide only. Enter the points in the firmware monitor to save.");
   }
 
@@ -282,7 +298,7 @@ static int tune_action(int id) {
     if (!strcmp(profiles[xpick], xread))
       return 1;
     if (!xmp) {
-      if (!(page_mask & 1) || guide_waiting)
+      if ((!(page_mask & 1) && !profile_targets) || guide_waiting)
         return 1;
       xmanual = 1;
       strcpy(manual_profile, profiles[xpick]);
@@ -294,6 +310,8 @@ static int tune_action(int id) {
   } else if (id >= B_POINT && id < B_POINT + 4)
     point = id - B_POINT;
   else if (id == B_TDOWN || id == B_TUP) {
+    if (!point && !baseline_temp[0])
+      return 1;
     int step = id == B_TUP ? 1 : -1;
     for (int n = temps[point] + step; n >= 10 && n <= 95; n += step) {
       if ((point && n <= temps[point - 1]) ||
@@ -320,14 +338,14 @@ static int tune_action(int id) {
     if (!curve_read)
       return 1;
     if (!driver_curve) {
-      if (!(page_mask & 2) || guide_waiting)
+      if (guide_waiting)
         return 1;
       fmanual = 1;
       memcpy(manual_temp, temps, sizeof temps);
       memcpy(manual_duty, duty, sizeof duty);
     } else {
       for (int i = 0; i < planned; i++)
-        if (!strncasecmp(fw_queue[i].before.name, "CPU Fan1 level ", 15)) {
+        if (fan_slot(fw_queue[i].before.name)) {
           strcpy(tune_msg, "Remove the staged fan rows in Review before "
                            "replacing the curve.");
           return 1;
@@ -393,7 +411,7 @@ static void tune_view(int *hit) {
     if (!hit) {
       snprintf(
           buf, sizeof buf,
-          "%d driver changes    /    %d guided changes    /    Select a row "
+          "%d driver changes    /    %d manual targets    /    Select a row "
           "to remove",
           planned, xmanual + fmanual);
       fit(x + 6, y, w - 12, buf, mint, 16);
@@ -411,10 +429,10 @@ static void tune_view(int *hit) {
         label = p->before.name;
         snprintf(buf, sizeof buf, "%s  ->  %s", p->before.value, p->after);
       } else if (xmanual && i == planned) {
-        label = "Preboot guide   /   XMP";
+        label = "Manual target   /   Memory profile";
         snprintf(buf, sizeof buf, "%s  ->  %s", xread, manual_profile);
       } else {
-        label = "Preboot guide   /   CPU fan (C / %)";
+        label = "Manual target   /   CPU fan (C / %)";
         *buf = 0;
         for (int j = 0; j < 4; j++)
           snprintf(buf + strlen(buf), sizeof buf - strlen(buf), "%d/%d  ",
@@ -433,7 +451,9 @@ static void tune_view(int *hit) {
                o->value, fw_queue[review_pos].after);
       fit(x + 4, bottom - 64, w - 8, buf, dim, 14);
     }
-    if (!hit)
+    if ((xmanual || fmanual) && !planned)
+      BTN(x + 206, bottom - 32, 136, "Save targets", B_PLAN_FILE, 1, 0);
+    else if (!hit)
       fit(x + 212, bottom - 29, w - 346,
           xmanual || fmanual
               ? (planned ? "Separate driver changes from guides."
@@ -465,7 +485,8 @@ static void tune_view(int *hit) {
     snprintf(buf, sizeof buf, "Stored (%d)", stored);
     BTN(x + w - 166, y + 35, 154, buf, B_MEMORY_STORED, stored > 0, 0);
     y += h + 12;
-    int available = xmp || ((page_mask & 1) && !guide_waiting);
+    int available =
+        xmp || (((page_mask & 1) || profile_targets) && !guide_waiting);
     if (!hit) {
       roundbox(x, y, w, bottom - y, 10, panel);
       fit(x + 16, y + 10, w - 34, "Memory profile   /   XMP & EXPO", ink, 18);
@@ -500,7 +521,7 @@ static void tune_view(int *hit) {
     if (!hit && !compact)
       fit(x + 16, y + 120, w - 34,
           xmp ? "Unstable memory settings can prevent startup."
-              : "Guide only. Enter the selected profile in firmware after "
+              : "Manual target. Enter the selected profile in firmware after "
                 "reboot.",
           0xffcd97, 15);
     BTN(x + 12, bottom - 42, 144, "Find profile", B_XLOOKUP, 1, 0);
@@ -539,7 +560,7 @@ static void tune_view(int *hit) {
     BTN(x + 156, bottom - 45, 146, "Setup options", B_TAB + SETUP, 1, 0);
     return;
   }
-  int writable_curve = driver_curve || ((page_mask & 2) && !guide_waiting);
+  int writable_curve = driver_curve || !guide_waiting;
   if (!hit) {
     roundbox(x, top, w / 2 - 6, h, 8, panel);
     fit(x + 14, top + 7, w / 2 - 32,
@@ -558,26 +579,25 @@ static void tune_view(int *hit) {
            12, dim, 1);
     }
     for (int i = 1; i < 4; i++)
-      line(gx + (baseline_temp[i - 1] - 10) * gw / 85,
+      line(gx + baseline_temp[i - 1] * gw / 95,
            gy + gh - baseline_pwm[i - 1] * gh / 100,
-           gx + (baseline_temp[i] - 10) * gw / 85,
+           gx + baseline_temp[i] * gw / 95,
            gy + gh - baseline_pwm[i] * gh / 100, 0x7389a3);
     int px = 0, py = 0;
     for (int i = 0; i < 4; i++) {
-      int xx = gx + (temps[i] - 10) * gw / 85,
-          yy = gy + gh - duty[i] * gh / 100;
+      int xx = gx + temps[i] * gw / 95, yy = gy + gh - duty[i] * gh / 100;
       if (i)
         line(px, py, xx, yy, mint);
       roundbox(xx - 5, yy - 5, 11, 11, 5, i == point ? 0xffc483 : mint);
       px = xx;
       py = yy;
     }
-    text(gx, bottom - 28, "10 C", 13, dim, 1);
+    text(gx, bottom - 28, "0 C", 13, dim, 1);
     text(gx + gw / 2, bottom - 28, "Temperature", 13, dim, 1);
     text(gx + gw, bottom - 28, "95 C", 13, dim, 1);
     fit(mid + 10, top + 7, w / 2 - 146,
         driver_curve     ? "Temp / PWM"
-        : writable_curve ? "Guide"
+        : writable_curve ? "Target"
                          : "Read only",
         ink, 15);
   }
@@ -592,8 +612,9 @@ static void tune_view(int *hit) {
                  j ? "%" : " C");
         text(xx + cw / 2, yy + 4, buf, 15, i == point ? mint : ink, 1);
       }
-      int enabled = writable_curve && (j || !driver_curve ||
-                                       temp_choice(i, baseline_temp[i]) >= 0);
+      int enabled =
+          writable_curve && (j || i || baseline_temp[0]) &&
+          (j || !driver_curve || temp_choice(i, baseline_temp[i]) >= 0);
       BTN(xx, yy, 28, "-", B_CURVE + i * 4 + j * 2, enabled, 0);
       BTN(xx + cw - 28, yy, 28, "+", B_CURVE + i * 4 + j * 2 + 1, enabled, 0);
     }

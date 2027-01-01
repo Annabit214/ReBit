@@ -42,6 +42,7 @@ enum {
   B_INVENTORY = 11044,
   B_MEMORY_ROWS,
   B_MEMORY_STORED,
+  B_PLAN_FILE,
   B_POINT = 11040,
   B_TAB = 11050,
   B_CURVE = 11070,
@@ -351,6 +352,19 @@ static void bios_action(int id) {
       }
     } else if (id == B_OK && !strcmp(btoken, "UEFI"))
       bios_commit();
+    return;
+  }
+  if (btab == REVIEW && id == B_PLAN_FILE && (xmanual || fmanual) && !planned) {
+    clear_export();
+    if (!report_text)
+      run_report();
+    export_data = probe_command(-3);
+    if (!export_data) {
+      strcpy(tune_msg, "Could not export targets. Check preboot readings.");
+      return;
+    }
+    export_length = strlen(export_data);
+    pick_file(PICK_REPORT, "ReBit-targets.txt");
     return;
   }
   if (btab == REPORTS && id == B_INVENTORY) {

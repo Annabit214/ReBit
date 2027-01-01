@@ -82,6 +82,42 @@ int main(void) {
   fw_options();
   assert(option_count == 2 &&
          (!options_fw[0].editable || !options_fw[1].editable));
+  assert(profile_label("AMD EXPO") && profile_label("Intel XMP") &&
+         !profile_label("Export keys"));
+  assert(!fan_slot("CPU Fan1 level 1 Fan Speed (V)") &&
+         !fan_slot("Pump Point 1 PWM"));
+  for (int k = 1; k <= 8; k++) {
+    char path[256], buf[128];
+    snprintf(path, sizeof path, "class/firmware-attributes/mock/attributes/p%d",
+             k);
+    assert(!mkdir(path, 0700));
+    char *end = path + strlen(path);
+    strcpy(end, "/type");
+    put(path, "enumeration", 11);
+    strcpy(end, "/display_name");
+    snprintf(buf, sizeof buf, "CPU Fan Point %d %s", (k + 1) / 2,
+             k % 2 ? "Temperature" : "PWM");
+    put(path, buf, strlen(buf));
+    strcpy(end, "/current_value");
+    const char *val = (const char *[]){"0 C",  "20%", "20 C", "20%",
+                                       "65 C", "75%", "70 C", "100%"}[k - 1];
+    put(path, val, strlen(val));
+    strcpy(end, "/possible_values");
+    snprintf(buf, sizeof buf, "%s;%s", val, k % 2 ? "19 C" : "25%");
+    put(path, buf, strlen(buf));
+  }
+  fw_options();
+  for (int i = 0; i < option_count; i++)
+    if (fan_slot(options_fw[i].name) == 4)
+      assert(fw_stage(options_fw + i, 1));
+  assert(planned == 1 && fw_apply_plan(msg, sizeof msg));
+  fw_options();
+  for (int i = 0; i < option_count; i++)
+    if (fan_slot(options_fw[i].name) == 4) {
+      assert(!strcmp(options_fw[i].value, "25%"));
+      assert(fw_stage(options_fw + i, 0));
+    }
+  assert(planned == 1 && !fw_apply_plan(msg, sizeof msg));
   assert(!system("rm -r firmware class"));
   assert(!chdir("/") && !rmdir(tmp));
   puts("Firmware checks passed");

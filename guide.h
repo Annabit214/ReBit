@@ -16,8 +16,8 @@ static int guide_valid(const struct guide *g) {
         return 0;
       continue;
     }
-    if (g->temp[i] < 10 || g->temp[i] > 95 || g->speed[i] < 1 ||
-        g->speed[i] > 100 ||
+    if ((g->temp[i] < 10 && (i || g->temp[i] != 0)) || g->temp[i] > 95 ||
+        g->speed[i] < 1 || g->speed[i] > 100 ||
         (i && (g->temp[i] <= g->temp[i - 1] || g->speed[i] < g->speed[i - 1])))
       return 0;
   }

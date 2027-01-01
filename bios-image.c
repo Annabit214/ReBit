@@ -310,7 +310,7 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
         (strcasestr(name, "xmp") || strcasestr(name, "expo") ||
          strcasestr(name, "memory profile") || strcasestr(name, "fan") ||
          strcasestr(name, "pwm") || strcasestr(name, "pump") ||
-         strcasestr(name, "d.o.c.p"))) {
+         strcasestr(name, "d.o.c.p") || strcasestr(name, "docp"))) {
       probe_label(info + strlen(info), sizeof info - strlen(info), guards,
                   guard_count, uncertain || vendor_scope, q, form_id, guid,
                   p + n);

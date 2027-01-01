@@ -87,3 +87,44 @@ with tempfile.TemporaryDirectory() as work:
             continue
         raise AssertionError("Invalid report accepted")
     print("Full report round-trip, changes and rejection tests passed")
+
+    # Plans are data only. IDs must remain unique across boots.
+    target = root / "targets.txt"
+    target.write_text(probe(base, "plan", "1"))
+    assert "Profile DIFF" in probe(base, "compare", target)
+    assert "Profile unverified" in probe(capture(0, 0, 55, True), "compare", target)
+    for args in [("3",), ("-",), ("1", "0", "20", "20", "10", "65", "75", "70", "100")]:
+        try:
+            probe(base, "plan", *args)
+        except subprocess.CalledProcessError:
+            continue
+        raise AssertionError("Invalid targets accepted")
+
+    def readings(mode="PWM Mode", duty=20):
+        points = [(0, 20), (20, duty), (65, 75), (70, 100)]
+        rows = [("CPU Fan1 fan type select", mode), ("CPU Fan1 Smart Fan Control", "Enabled")]
+        for n, (t, speed) in enumerate(points, 1):
+            rows.extend([(f"CPU Fan1 level {n} Temperature", t), (f"CPU Fan1 level {n} Fan Speed", speed)])
+        (root / "index").write_text("".join(
+            f"P\t{name}\tMonitor\tPreboot / Q{i:04X}  /  Number  /  test  /  candidate lock? callback  /  ABCD-F1234\t{value}\n"
+            for i, (name, value) in enumerate(rows, 1)))
+
+    readings()
+    target.write_text(subprocess.check_output(
+        ["sh", script, "plan", "-", "0", "20", "20", "25", "65", "75", "70", "100"], text=True))
+    def check_targets():
+        return subprocess.check_output(["sh", script, "compare", target], text=True)
+    assert "P2 PWM% DIFF" in check_targets()
+    readings(duty=25)
+    assert check_targets().count(" MATCH ") == 8
+    readings("DC Mode")
+    assert "Fan unverified" in check_targets()
+    readings(duty=25)
+    target.write_text(target.read_text() + "# Targets 1\n")
+    try:
+        check_targets()
+    except subprocess.CalledProcessError:
+        pass
+    else:
+        raise AssertionError("Duplicate targets accepted")
+    print("Target validation, ambiguous selectors, zero baseline and fan mode checks passed")

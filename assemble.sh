@@ -67,7 +67,7 @@ cp COPYING "$r/etc/COPYING"
 cat >"$r/bin/rebit-help" <<\HELP
 #!/bin/sh
 cat <<EOF
-ReBit 1.8   /   Command guide
+ReBit 1.9   /   Command guide
   gui                   Start the desktop from the text console
   rebit-disk --help     View and edit partitions with review
   rebit-disk DEVICE queue    Plan, review and apply offline edits
@@ -79,6 +79,7 @@ ReBit 1.8   /   Command guide
   rebit-bios inventory [other|stored|preboot|missing|all]   List records
   rebit-bios probe       Check profile visibility and fan callbacks
   rebit-bios probe report    Print shareable BIOS readings and stats
+  rebit-bios probe plan -|0|1|2 [C1 PWM1 ... C4 PWM4]   Print target report
   rebit-bios probe compare /path/before.txt    Compare saved values
   rebit-usb             Measure USB block activity for 10 seconds
   rebit-bios stats      Preboot counts and MSI page detection

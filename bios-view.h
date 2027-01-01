@@ -272,15 +272,17 @@ static void bios_draw(void) {
               "defaults.";
   else if (btab == COOLING)
     status =
-        driver_curve
+        curve_read && !baseline_temp[0] ? "P1 reports 0 C. Its threshold is "
+                                          "fixed. Verify the curve in firmware."
+        : driver_curve
             ? "Use driver choices to start cooling earlier or raise duty."
             : "Use the firmware monitor to verify fan speed after changes.";
   else if (btab == REVIEW)
     status = guide_waiting
                  ? "Guide saved. Restart to this USB and choose Desktop."
-             : xmanual || fmanual
-                 ? "The guide requires manual entry and saving in firmware."
-                 : "Check each change before applying.";
+             : xmanual || fmanual ? "Save targets to USB. Enter values in "
+                                    "setup, then compare in Reports."
+                                  : "Check each change before applying.";
   else if (browsing())
     status = cat_footer;
   else if (btab == OVERVIEW || btab == MONITOR)
