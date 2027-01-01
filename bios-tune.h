@@ -108,7 +108,7 @@ static const char *snapshot_value(const char *name) {
 }
 static const char *profile_reading(void) {
   CatalogRow *match = NULL;
-  int choices = 0, unknown = 0;
+  int choices = 0, unknown = 0, hidden_count = 0;
   strcpy(profile_source, "Stored reading");
   for (int i = 0; i < cat_count; i++) {
     CatalogRow *r = catalog + i;
@@ -125,9 +125,11 @@ static const char *profile_reading(void) {
       choices++;
     } else if (!strstr(r->info, "  /  hidden "))
       unknown++;
+    else
+      hidden_count++;
   }
   if (choices == 1 && !unknown) {
-    const char *id = question(match->info);
+    const char *id = record_id(match->info);
     snprintf(profile_source, sizeof profile_source, "Likely %.5s   /   %.48s",
              id ? id : "", match->name);
     return match->value;
@@ -135,6 +137,11 @@ static const char *profile_reading(void) {
   if (choices || unknown) {
     strcpy(profile_source, "Selector unresolved");
     return NULL;
+  }
+  if (hidden_count) {
+    snprintf(profile_source, sizeof profile_source, "All %d selectors hidden",
+             hidden_count);
+    return "Check Reports";
   }
   return snapshot_value("A-XMP");
 }
@@ -441,10 +448,22 @@ static void tune_view(int *hit) {
     if (!hit) {
       roundbox(x, y, w, h, 10, 0x19374c);
       fit(x + 18, y + 9, w - 36, "Installed memory", mint, 15);
-      fit(x + 18, y + 34, w - 36, memory_fw, ink, 18);
+      fit(x + 18, y + 34, w - 216, memory_fw, ink, 18);
       if (!compact)
         fit(x + 18, y + 67, w - 36, memory_details, dim, 14);
     }
+    int pre = 0, stored = 0;
+    for (int i = 0; i < cat_count; i++) {
+      CatalogRow *r = catalog + i;
+      if (!memory_topic(r->topic))
+        continue;
+      pre += r->kind == 'P';
+      stored += r->kind == 'I' || r->kind == 'L';
+    }
+    snprintf(buf, sizeof buf, "Preboot (%d)", pre);
+    BTN(x + w - 166, y + 2, 154, buf, B_MEMORY_ROWS, pre > 0, 0);
+    snprintf(buf, sizeof buf, "Stored (%d)", stored);
+    BTN(x + w - 166, y + 35, 154, buf, B_MEMORY_STORED, stored > 0, 0);
     y += h + 12;
     int available = xmp || ((page_mask & 1) && !guide_waiting);
     if (!hit) {

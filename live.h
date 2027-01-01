@@ -10,11 +10,17 @@
 #define LIVE_INDEX "/run/bios-index"
 #define MSI_INDEX "/etc/msi-index"
 #endif
+#include "inventory.h"
 static int live_count, known, partial;
 static void live_add(char kind, const char *value, const char *name,
                      const char *menu, const char *info) {
   if (live_count >= 36864) {
     partial = 1;
+    return;
+  }
+  if (inventory_mode) {
+    live_count++;
+    inventory_row(kind, value, name, menu, info);
     return;
   }
   struct json_object *r = json_object_new_object();
@@ -241,8 +247,12 @@ static int live_json(int preboot_only) {
   json_object_object_add(header, "preboot_buffers",
                          json_object_new_int(buffers));
   json_object_object_add(header, "hii_bytes", json_object_new_int(bytes));
-  printf("{\"system\":%s,\"settings\":[\n",
-         json_object_to_json_string_ext(header, JSON_C_TO_STRING_PLAIN));
+  if (inventory_mode)
+    printf("ReBit firmware inventory / %s / %s\nSource: %s / %s\n",
+           inventory_mode, state, source, version);
+  else
+    printf("{\"system\":%s,\"settings\":[\n",
+           json_object_to_json_string_ext(header, JSON_C_TO_STRING_PLAIN));
   json_object_put(header);
   if (snap) {
     char line[1600];
@@ -306,7 +316,10 @@ static int live_json(int preboot_only) {
     fclose(f);
   for (unsigned i = 0; i < sizeof live_stores / sizeof *live_stores; i++)
     free(live_stores[i].data);
-  printf("\n],\"known\":%d,\"limited\":%s}\n", known,
-         partial || fw_overflow ? "true" : "false");
+  if (inventory_mode)
+    inventory_end(partial || fw_overflow);
+  else
+    printf("\n],\"known\":%d,\"limited\":%s}\n", known,
+           partial || fw_overflow ? "true" : "false");
   return fflush(stdout) || ferror(stdout);
 }

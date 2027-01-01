@@ -95,6 +95,10 @@ static char *probe_command(int before) {
   if (pid == 0) {
     if (dup2(p[1], 1) < 0 || (before >= 0 && dup2(before, 0) < 0))
       _exit(126);
+    if (before == -2) {
+      execl("/bin/rebit-bios", "rebit-bios", "inventory", "all", (char *)NULL);
+      _exit(127);
+    }
     execl("/bin/rebit-bios", "rebit-bios", "probe",
           before < 0 ? "report" : "compare",
           before < 0 ? NULL : "/proc/self/fd/0", (char *)NULL);
@@ -206,13 +210,14 @@ static void save_report(void) {
 static int report_rows(void) { return (wh - 305) / 25; }
 static void report_view(int *hit) {
   int x = wx + 16, y = wy + 106, w = ww - 32;
-  int bw = (w - 16) / 3;
-  const char *names[] = {"Run probe", "Compare file", "Save report"};
-  for (int i = 0; i < 3; i++) {
-    int left = x + i * (bw + 8), enabled = i == 0 || report_text;
+  int bw = (w - 24) / 4;
+  const char *names[] = {"Run probe", "Compare file", "Save report",
+                         "Save inventory"};
+  for (int i = 0; i < 4; i++) {
+    int left = x + i * (bw + 8), enabled = i == 0 || i == 3 || report_text;
     if (hit) {
       if (enabled && inside(left, y, bw, 31))
-        *hit = B_RUN + i;
+        *hit = i == 3 ? B_INVENTORY : B_RUN + i;
     } else
       fw_button(left, y, bw, names[i], enabled, i == 2);
   }

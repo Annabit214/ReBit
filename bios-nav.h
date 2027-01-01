@@ -5,7 +5,7 @@ static const char *sections[] = {"Home",           "Sensors", "Boot options",
                                  "Reports",        "Review",  "Setup"};
 static const char *titles[] = {
     "System overview",      "Sensor readings",  "Startup & boot order",
-    "Motherboard settings", "Memory profiles",  "Fan control",
+    "Motherboard settings", "Memory & timings", "Fan control",
     "Stored settings",      "Preboot snapshot", "Other firmware records",
     "Probe reports",        "Review changes",   "Firmware setup"};
 static int nav_width(void) { return ww >= 900 ? 198 : ww >= 790 ? 164 : 54; }

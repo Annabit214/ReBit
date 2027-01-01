@@ -36,13 +36,6 @@ static int cat_cmp(const void *aa, const void *bb) {
   int m = strcmp(a->menu, b->menu);
   return m ? m : strcmp(a->name, b->name);
 }
-static const char *question(const char *p) {
-  for (; *p; p++)
-    if (*p == 'Q' && strspn(p + 1, "0123456789ABCDEF") == 4 &&
-        !strncmp(p + 5, "  /  ", 5))
-      return p;
-  return NULL;
-}
 // Count matching rows once each, excluding reference-derived preboot records.
 static void cat_compare(void) {
   int total = 0, matched = 0, pre = 0;
@@ -52,7 +45,7 @@ static void cat_compare(void) {
     if (r->kind != 'I')
       continue;
     total++;
-    const char *q = question(r->info);
+    const char *q = record_id(r->info);
     if (!q)
       continue;
     CatalogRow key = *r;
@@ -64,7 +57,7 @@ static void cat_compare(void) {
     while (found > catalog && !cat_cmp(&key, found - 1))
       found--;
     for (; found < catalog + cat_count && !cat_cmp(&key, found); found++) {
-      const char *p = question(found->info);
+      const char *p = record_id(found->info);
       if (!found->items && p && !strncmp(q, p, 5) &&
           !strstr(found->info, "MSI reference map")) {
         matched++;
@@ -110,9 +103,14 @@ static void cat_filter(void) {
     int known = strcmp(r->value, "Unknown") != 0;
     if (!known && cat_known_only && values_tab())
       continue;
-    if (*cat_query && !strcasestr(topics[r->topic].name, cat_query) &&
-        !strcasestr(r->value, cat_query) && !strcasestr(r->menu, cat_query) &&
-        !strcasestr(r->name, cat_query) && !strcasestr(r->info, cat_query))
+    if (!strcasecmp(cat_query, "#memory")) {
+      if (!memory_topic(r->topic))
+        continue;
+    } else if (*cat_query && !strcasestr(topics[r->topic].name, cat_query) &&
+               !strcasestr(r->value, cat_query) &&
+               !strcasestr(r->menu, cat_query) &&
+               !strcasestr(r->name, cat_query) &&
+               !strcasestr(r->info, cat_query))
       continue;
     int t = r->topic;
     if (!topic_count[t]++ && !*cat_query)
@@ -158,7 +156,8 @@ static void cat_enter(void) {
 }
 static const char *cat_hint(CatalogRow *r) {
   if (strcasestr(r->name, "XMP"))
-    return "Stored selector. Try the MSI A-XMP page in the USB boot menu.";
+    return "Stored selector. Check Reports for firmware visibility and "
+           "restrictions.";
   if (strcasestr(r->name, "fan"))
     return "Fan control depends on sensor and mode. Voltage and PWM duty are "
            "different.";
@@ -183,7 +182,7 @@ static void cat_add(char kind, const char *name, const char *menu,
   CatalogRow r = {kind,
                   0,
                   0,
-                  topic_for(name, menu),
+                  record_topic(name, menu, info),
                   strdup(name),
                   strdup(menu),
                   strdup(info),
@@ -354,7 +353,7 @@ static void cat_draw(void) {
       if (active || hover)
         roundbox(x + 24, top, w - 24, row_height() - 3, 5, 0x21475a);
       box(x + 18, top, 2, row_height(), 0x305068);
-      const char *q = question(r->info);
+      const char *q = record_id(r->info);
       if (q &&
           (strcasestr(r->name, "XMP") || !strncmp(r->name, "String #", 8))) {
         snprintf(buf, sizeof buf, "%s    /    %.5s", r->name, q);
@@ -421,7 +420,7 @@ static void cat_draw(void) {
     else
       snprintf(buf, sizeof buf, "%s", cat_hint(r));
     fit(x + 4, y + 2, w - 264, buf, ink, 15);
-    const char *q = question(r->info);
+    const char *q = record_id(r->info);
     snprintf(cat_footer, sizeof cat_footer, "Shift+1   /   %s    %.5s    %s",
              cat_detail ? "Back" : "Details", q ? q : "",
              choices ? choices + 5

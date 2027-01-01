@@ -38,7 +38,9 @@ FILENAME==ARGV[1] {
  next
 }
 $1=="P" && $4!~/MSI reference map/ && tolower($2)!~/secret|password|credential|token/ {
- split($4,d,"  /  ")
+ detail=$4
+ sub(/  Help:.*/,"",detail); sub(/  [|].*/,"",detail)
+ fields=split(detail,d,"  /  ")
  if(d[4]!~/^(hidden|candidate|unknown) /)next
  q=substr(d[1],length(d[1])-4)
  split(d[5],parts," "); key=parts[1] "-" q
@@ -56,6 +58,7 @@ $1=="P" && $4!~/MSI reference map/ && tolower($2)!~/secret|password|credential|t
    print q, $2, "=",value," /",d[4]
    sub(/  Help:.*/,"",d[5]); sub(/  [|].*/,"",d[5]); sub(/^[^ ]+/,"",d[5])
    if(length(d[5]))print "  Gates" d[5]
+   for(i=6;i<=fields;i++)if(d[i]~/^(Hide|Gray|Disable) /)print "    " d[i]
  }
  n++
 }
@@ -87,7 +90,7 @@ END {
 if [ "$mode" = report ]; then
     echo 'ReBit probe 1'
     echo "# System $identity"
-    echo '# ReBit 1.7    /    Read-only firmware snapshot'
+    echo '# ReBit 1.8    /    Read-only firmware snapshot'
     mode=summary
     report | sed 's/^/# /'
     /bin/rebit-bios stats | sed 's/^/# /'

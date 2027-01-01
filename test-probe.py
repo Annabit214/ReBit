@@ -59,6 +59,9 @@ with tempfile.TemporaryDirectory() as work:
         return subprocess.check_output(["sh", script, *args], text=True)
 
     base = capture(1, 0, 55)
+    assert "Hide no Q0058 Gate = 0" in probe(base)
+    assert "Hide yes Q0058 Gate" in probe(base)
+    assert "Hide ? Q0058 Gate" in probe(capture(0, 0, 55, True))
     assert "Likely selector: Q005A" in probe(base), probe(base)
     assert "Likely selector: Q005B" in probe(capture(0, 0, 55))
     assert "Selector unresolved" in probe(capture(0, 0, 55, True))

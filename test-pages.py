@@ -54,9 +54,11 @@ with tempfile.TemporaryDirectory() as work:
     lengths = [0]*25
     lengths[0], lengths[8] = 1428, 177
     header = struct.pack('<4sIII25I', b'RBH2', 0, size, 0, *lengths)
-    for branch, expected in enumerate(['', 'Q29E7', 'Q2A40', 'Q29E7', 'Q2AB6']):
+    cases = [(i, 3, name) for i, name in enumerate(['', 'Q29E7', 'Q2A40', 'Q29E7', 'Q2AB6'])]
+    cases.append((2, 0, ''))  # Q033F allows the second selector but Q034A hides it
+    for branch, enable, expected in cases:
         flags = bytearray(177)
-        flags[1], flags[112] = branch, 3
+        flags[1], flags[112] = branch, enable
         setup = bytearray(1428)
         setup[666] = 1
         capture = pathlib.Path(work) / 'capture'
@@ -64,5 +66,9 @@ with tempfile.TemporaryDirectory() as work:
         result = subprocess.check_output([exe, '--preboot', capture], text=True)
         lines = [r for r in result.splitlines() if 'A-XMP' in r and 'candidate' in r]
         assert len(lines)==bool(expected) and (not lines or expected in lines[0]), lines
+        if not enable:
+            row = next(r for r in result.splitlines() if 'Q2A40  /' in r)
+            assert 'Hide yes Q034A unnamed = 0' in row and 'Hide no Q033F unnamed != 2' in row
+            assert 'hidden lock? callback' in row
         assert any('Q28CB' in r and 'candidate' in r and 'callback' in r for r in result.splitlines())
-print('MSI IFR visibility across five simulated flag states passed')
+print('MSI IFR visibility across six simulated flag states passed')

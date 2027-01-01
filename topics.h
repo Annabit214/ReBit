@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
+#include <string.h>
 // Prefer the individual prompt to generic menus such as "Accept". Each
 // pattern is a case-insensitive stem.
 static const struct {
@@ -9,14 +10,26 @@ static const struct {
     {"Cooling & temperatures",
      {"fan", "pump", "thermal", "temperature", "cooling", "hw monitor",
       "hardware monitor", "pwm"}},
-    {"Memory profiles & timings",
-     {"xmp", "expo", "d.o.c.p", "memory try", "dram", "dimm", "ddr",
-      "memory timing", "memory speed", "cad bus", "trfc", "trcd", "cas latency",
-      "procodt", "tcl ", "rtt_", "dqs", "timing configuration",
-      "memory clock"}},
+    {"Memory profiles & timings", {"xmp",          "expo profile",
+                                   "d.o.c.p",      "memory try",
+                                   "dram",         "dimm",
+                                   "ddr",          "memory timing",
+                                   "memory speed", "cad bus",
+                                   "trfc",         "trcd",
+                                   "cas latency",  "procodt",
+                                   "tcl ",         "rtt_",
+                                   "dqs",          "timing configuration",
+                                   "memory clock", "memory profile",
+                                   "docp",         "aemp",
+                                   "gear down",    "command rate",
+                                   "trp ",         "tras ",
+                                   "tfaw",         "twr ",
+                                   "twtr",         "trrd",
+                                   "tcwl",         "trtp"}},
     {"Memory & fabric",
      {"memory", "ecc", "uma ", "infinity fabric", "fclk", "uclk", "umc ",
-      "interleav", "bankgroup", "df common", "data fabric"}},
+      "interleav", "bankgroup", "df common", "data fabric", "numa", "gear mode",
+      "memclk", "sodimm", "memory training"}},
     {"Security & access",
      {"secure boot", "secureboot", "password", "tpm", "trusted", "security",
       "encryption", "vendor keys", "key management", "setupmode", "signature",
@@ -56,6 +69,11 @@ static const struct {
     {"System information",
      {"this pc", "smbios", "version", "date", "language", "system time",
       "board", "firmware", "platformlang", "manufacturer"}},
+    {"Menu links", {NULL}},
+    {"Actions & workflows", {NULL}},
+    {"Vendor extensions", {NULL}},
+    {"Unnamed numbers", {NULL}},
+    {"Unnamed switches & choices", {NULL}},
     {"Firmware metadata", {"UEFI metadata"}},
     {"Unnamed fields & opcodes", {"String #", "IFR opcode"}},
     {"Other settings", {NULL}}};
@@ -67,6 +85,11 @@ static int topic_for(const char *name, const char *menu) {
     return TOPICS - 3;
   if (!strncmp(name, "String #", 8) || !strncmp(name, "IFR opcode", 10))
     return TOPICS - 2;
+  if (strcasestr(menu, "ram disk") || strcasestr(name, "ram disk") ||
+      strcasestr(name, "disk memory"))
+    return 6; // Storage & RAID
+  if (!strcasecmp(name, "EXPO") || !strncasecmp(name, "EXPO ", 5))
+    return 2;
   for (int pass = 0; pass < 2; pass++) {
     const char *s = pass ? menu : name;
     for (int j = 1; j < TOPICS - 3; j++)
@@ -75,4 +98,50 @@ static int topic_for(const char *name, const char *menu) {
           return j;
   }
   return TOPICS - 1;
+}
+
+static int memory_topic(int topic) { return topic == 2 || topic == 3; }
+static const char *record_id(const char *p) {
+  for (; *p; p++)
+    if (*p == 'Q' && strspn(p + 1, "0123456789ABCDEF") == 4 &&
+        !strncmp(p + 5, "  /  ", 5))
+      return p;
+  return NULL;
+}
+static const char *record_type(const char *name, const char *menu,
+                               const char *info) {
+  if (!strcmp(menu, "UEFI metadata"))
+    return "Variable";
+  if (!strncmp(name, "IFR opcode", 10))
+    return "Opcode";
+  if (!strncmp(info, "Preboot text / ", 15))
+    return "Display text";
+  const char *q = record_id(info);
+  if (q) {
+    static const char *types[] = {
+        "Number", "Choice", "Checkbox", "Action",       "Password",
+        "Text",   "Date",   "Time",     "Ordered list", "Menu link"};
+    for (unsigned i = 0; i < sizeof types / sizeof *types; i++) {
+      size_t n = strlen(types[i]);
+      if (!strncmp(q + 10, types[i], n) && !strncmp(q + 10 + n, "  /  ", 5))
+        return types[i];
+    }
+  }
+  return "Record";
+}
+static int record_topic(const char *name, const char *menu, const char *info) {
+  const char *type = record_type(name, menu, info);
+  if (!strcmp(type, "Menu link"))
+    return TOPICS - 8;
+  if (!strcmp(type, "Action"))
+    return TOPICS - 7;
+  if (!strncmp(name, "IFR opcode 0x5F", 15))
+    return TOPICS - 6;
+  if (!strncmp(name, "String #", 8)) {
+    if (!strcmp(type, "Number"))
+      return TOPICS - 5;
+    if (!strcmp(type, "Choice") || !strcmp(type, "Checkbox"))
+      return TOPICS - 4;
+  }
+  return topic_for(name, menu);
 }

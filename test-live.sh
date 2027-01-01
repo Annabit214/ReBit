@@ -47,4 +47,17 @@ sed -i '1s/File/Chip/' index
 printf x >> "$store"
 ./fw json > result
 grep -q '"name":"Switch".*"current":null' result
-echo 'Live firmware fixture checks passed'
+printf 'T\tString #0\tSetup\tQ0102  /  Checkbox  /  fixture\t\n' >> index
+printf 'T\tIFR opcode 0x5F\tSetup\tDEADBEEF\t\n' >> index
+./fw inventory other > list
+grep -q 'Unnamed switches.*Checkbox.*no label.*Q0102' list
+grep -q 'Vendor extensions.*Opcode.*undecoded' list
+if grep -Eq 'DEADBEEF|Switch' list; then exit 1; fi
+./fw inventory stored > list
+grep -q 'Switch' list
+if grep -Eq 'String #0|Two' list; then exit 1; fi
+./fw inventory missing | grep -q 'Overflow'
+./fw inventory preboot | grep -q '^0 records'
+./fw inventory all | grep -q 'Variable.*metadata'
+if ./fw inventory invalid; then exit 1; fi
+echo 'Live firmware fixture and inventory checks passed'

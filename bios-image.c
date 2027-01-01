@@ -213,7 +213,7 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
   if (snapshot)
     probe_refs(p, n);
   unsigned depth_now = 0, vendor_scope = 0;
-  char loc[130], menu[130] = "", name[200], info[640];
+  char loc[130], menu[130] = "", name[200], info[900];
   snprintf(loc, sizeof loc, "Section %X / forms %X", section, offset);
   if (!s || !index_strings(s)) {
     if (!s) {
@@ -258,8 +258,8 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
           uncertain = 1;
         else {
           Guard *g = guards + guard_count++;
-          *g = (Guard){depth_now, op, 0, -1};
-          g->truth = guard_test(p + i, p + n, &g->ref);
+          *g = (Guard){depth_now, op, 0, -1, ""};
+          g->truth = guard_test(p + i, p + n, &g->ref, g->predicate);
         }
       }
     }
@@ -276,16 +276,17 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       label(u16(q + 4), menu, sizeof menu);
       continue;
     }
-    const char *type = op == 5      ? "Choice"
-                       : op == 6    ? "Checkbox"
-                       : op == 7    ? "Number"
-                       : op == 8    ? "Password"
-                       : op == 12   ? "Action"
-                       : op == 0x1a ? "Date"
-                       : op == 0x1b ? "Time"
-                       : op == 0x1c ? "Text"
-                       : op == 0x23 ? "Ordered list"
-                                    : NULL;
+    const char *type = op == 5                 ? "Choice"
+                       : op == 6               ? "Checkbox"
+                       : op == 7               ? "Number"
+                       : op == 8               ? "Password"
+                       : op == 12              ? "Action"
+                       : op == 15 && len >= 15 ? "Menu link"
+                       : op == 0x1a            ? "Date"
+                       : op == 0x1b            ? "Time"
+                       : op == 0x1c            ? "Text"
+                       : op == 0x23            ? "Ordered list"
+                                               : NULL;
     if (!type || len < 13) {
       if (op == 0x5f || op >= 0x65 || type) {
         snprintf(name, sizeof name, "IFR opcode 0x%02X", op);
@@ -302,13 +303,17 @@ static void forms(const Byte *p, unsigned offset, unsigned section,
       snprintf(name, sizeof name, "String #%u", u16(q + 2));
     snprintf(info, sizeof info, "Q%04X  /  %s  /  %X:%X+%X", u16(q + 6), type,
              section, offset, pos);
+    if (op == 15)
+      snprintf(info + strlen(info), sizeof info - strlen(info),
+               "  Target form F%04X", u16(q + 13));
     if (snapshot && supported &&
         (strcasestr(name, "xmp") || strcasestr(name, "expo") ||
          strcasestr(name, "memory profile") || strcasestr(name, "fan") ||
          strcasestr(name, "pwm") || strcasestr(name, "pump") ||
          strcasestr(name, "d.o.c.p"))) {
       probe_label(info + strlen(info), sizeof info - strlen(info), guards,
-                  guard_count, uncertain || vendor_scope, q, form_id, guid);
+                  guard_count, uncertain || vendor_scope, q, form_id, guid,
+                  p + n);
     }
     char help[240] = {0};
     if (u16(q + 4))

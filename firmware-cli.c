@@ -11,6 +11,14 @@ static int confirm(void) {
   return isatty(0) && fgets(buf, sizeof buf, stdin) && !strcmp(buf, "UEFI\n");
 }
 int main(int argc, char **argv) {
+  if (argc >= 2 && !strcmp(argv[1], "inventory")) {
+    inventory_mode = argc > 2 ? argv[2] : "summary";
+    if (argc > 3 || !inventory_valid()) {
+      puts("rebit-bios inventory [summary|other|stored|preboot|missing|all]");
+      return 2;
+    }
+    return live_json(0);
+  }
   if (argc >= 2 && !strcmp(argv[1], "guide")) {
     if (argc == 2) {
       int mask = guide_pages();

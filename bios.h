@@ -39,6 +39,9 @@ enum {
   B_SAVE_REPORT,
   B_RPREV,
   B_RNEXT,
+  B_INVENTORY = 11044,
+  B_MEMORY_ROWS,
+  B_MEMORY_STORED,
   B_POINT = 11040,
   B_TAB = 11050,
   B_CURVE = 11070,
@@ -350,6 +353,18 @@ static void bios_action(int id) {
       bios_commit();
     return;
   }
+  if (btab == REPORTS && id == B_INVENTORY) {
+    clear_export();
+    export_data = probe_command(-2);
+    if (!export_data) {
+      strcpy(report_status, "Could not collect inventory within 4 MiB. Use "
+                            "rebit-bios inventory by tab.");
+      return;
+    }
+    export_length = strlen(export_data);
+    pick_file(PICK_REPORT, "ReBit-inventory.txt");
+    return;
+  }
   if (btab == REPORTS && id >= B_RUN && id <= B_RNEXT) {
     if (id == B_RUN)
       run_report();
@@ -361,6 +376,13 @@ static void bios_action(int id) {
       save_report();
     if (id == B_RPREV || id == B_RNEXT)
       fw_scroll((id == B_RPREV ? -1 : 1) * report_rows());
+    return;
+  }
+  if (id == B_MEMORY_ROWS || id == B_MEMORY_STORED) {
+    btab = id == B_MEMORY_ROWS ? PREBOOT_TAB : IMAGE_TAB;
+    cat_known_only = 0;
+    strcpy(cat_query, "#memory");
+    cat_filter();
     return;
   }
   if (id == B_XLOOKUP) {
